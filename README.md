@@ -23,10 +23,14 @@ Not built here: the site's own pages, and anything about kits or orders. A site 
 
 **On its own:** Events needs only Payload. Give it a `geocode` function if you want near-me and drop-off searches, and a `protectDate` check if anything on your site depends on a date.
 
+**Needs:** Payload `^3.80.0`, `@payloadcms/ui` `^3.80.0` and React `^19.0.0` as peer dependencies. No other EXTANT APE plugin is required.
+
 **Works with:**
 - **Sample Kits:** your site maps Events' `dropOffDates` onto Sample Kits' `adapters.events.dropOffChoices`, so buyers can hand kits in at an event, and `protectDate` can protect a date that has kits booked, as in [Use](#use). Events knows nothing about kits.
 
 It doesn't need any other plugin, and nothing here is specific to one.
+
+**Color Theory:** no direct link. Its duplicate check in the admin uses Payload's `--theme-*` colors, so it follows Color Theory's admin colors when its `applyToAdmin` option is on.
 
 **Family:** Events has no family on purpose: it's meant to work with any plugin. The families are a working draft, and Fulfillment is due to be split.
 
