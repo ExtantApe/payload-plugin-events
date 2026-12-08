@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { buildConfig, createLocalReq, getPayload, handleEndpoints, type Access, type CollectionConfig, type Config, type Payload, type PayloadRequest, type Where } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { asWhere } from '../src/access.js'
 import { events, type EventDateDoc, type EventDoc } from '../src/index.js'
 import { wouldBeInside } from '../src/scope.js'
 
@@ -38,11 +39,62 @@ let mongo: MongoMemoryReplSet
 let platform: Who
 let curatorA: Who
 let curatorAB: Who
+let curatorNone: Who
 const tokens = new Map<string, string>()
+
+/**
+ * The site's own hooks, as a host might write them. Each is off (null) unless a test turns it on, and back off after.
+ * `hostSite`: a field hook on the event's `site` that sets it (from a request header, say), running after the
+ * collection's hooks. `hostEvent`: the same on a date's `event`. `hostNested`: a date `afterChange` hook that makes a
+ * nested save of another event with the same request and the request's user, access checked.
+ */
+let hostSite: string | null = null
+let hostEvent: string | null = null
+let hostNested: { id: string; site: string } | null = null
+const hosting = async (set: () => void, body: () => Promise<void>) => {
+  set()
+  try {
+    await body()
+  } finally {
+    hostSite = hostEvent = null
+    hostNested = null
+  }
+}
 
 const addSite = (): ((c: Config) => Config) => (c) => ({
   ...c,
-  collections: c.collections!.map((col: CollectionConfig) => (['events', 'event-dates'].includes(col.slug) ? { ...col, fields: [...col.fields, { name: 'site', type: 'text', index: true }] } : col)),
+  collections: c.collections!.map((col: CollectionConfig) => {
+    if (col.slug === 'events')
+      return {
+        ...col,
+        fields: [
+          ...col.fields,
+          { name: 'site', type: 'text', index: true, hooks: { beforeChange: [({ value }) => hostSite ?? value] } },
+          { name: 'regions', type: 'text', hasMany: true },
+        ],
+      } as CollectionConfig
+    if (col.slug === 'event-dates')
+      return {
+        ...col,
+        fields: [
+          ...col.fields.map((f) => ('name' in f && f.name === 'event' ? { ...f, hooks: { beforeChange: [({ value }: { value: unknown }) => hostEvent ?? value] } } : f)),
+          { name: 'site', type: 'text', index: true },
+        ],
+        hooks: {
+          ...col.hooks,
+          afterChange: [
+            ...(col.hooks?.afterChange ?? []),
+            async ({ req }) => {
+              const n = hostNested
+              if (!n) return
+              hostNested = null
+              await req.payload.update({ collection: 'events', id: n.id, data: { site: n.site } as never, overrideAccess: false, user: req.user, req })
+            },
+          ],
+        },
+      } as CollectionConfig
+    return col
+  }),
 })
 
 beforeAll(async () => {
@@ -66,6 +118,7 @@ beforeAll(async () => {
   platform = await mkUser('platform@example.invalid', { role: 'platform' })
   curatorA = await mkUser('curator-a@example.invalid', { role: 'curator', sites: ['a'] })
   curatorAB = await mkUser('curator-ab@example.invalid', { role: 'curator', sites: ['a', 'b'] })
+  curatorNone = await mkUser('curator-none@example.invalid', { role: 'curator', sites: [] })
 }, 120_000)
 
 afterAll(async () => {
@@ -319,7 +372,11 @@ describe('wouldBeInside works out a query on values not saved yet (2026-12-08)',
     expect(await inside({ site: { equals: 'a' } }, { site: { id: 'a', name: 'Loaded' } })).toBe(true)
     expect(await inside({ site: { equals: 'a' } }, { site: 'b' })).toBe(false)
     expect(await inside({ site: { not_equals: 'b' } }, { site: 'a' })).toBe(true)
-    expect(await inside({ site: { in: ['a', 'c'] } }, { site: ['b', 'c'] })).toBe(true)
+    // A list is inside only when every value is.
+    expect(await inside({ site: { in: ['a', 'c'] } }, { site: ['a', 'c'] })).toBe(true)
+    expect(await inside({ site: { in: ['a', 'c'] } }, { site: ['b', 'c'] })).toBe(false)
+    expect(await inside({ site: { equals: 'a' } }, { site: ['a', 'b'] })).toBe(false)
+    expect(await inside({ site: { in: ['a'] } }, { site: [] })).toBe(false)
     expect(await inside({ site: { in: ['a'] } }, { site: ['b'] })).toBe(false)
     expect(await inside({ site: { in: [] } }, { site: 'a' })).toBe(false)
     expect(await inside({ site: { not_in: ['b'] } }, { site: ['a', 'b'] })).toBe(false)
@@ -329,7 +386,172 @@ describe('wouldBeInside works out a query on values not saved yet (2026-12-08)',
   })
 
   it('counts anything it can’t read as outside', async () => {
-    for (const scope of [{}, { site: {} }, { site: 'a' }, { site: { like: 'a' } }, { 'site.name': { equals: 'a' } }, { and: [] }, { or: 'a' }, { site: { in: 'a' } }])
+    for (const scope of [{}, { site: {} }, { site: 'a' }, { site: { like: 'a' } }, { 'site.name': { equals: 'a' } }, { and: [] }, { or: 'a' }, { site: { in: 'a' } }, { site: { equals: undefined } }])
       expect(await inside(scope, { site: 'a' }), JSON.stringify(scope)).toBe(false)
+  })
+})
+
+describe('the saved result is checked again after the site’s own hooks run (2026-12-08, review)', () => {
+  it('a field hook that moves an event to site B after the check: the edit and the create are undone', async () => {
+    const a = await mk('After hook own', 'a')
+    await hosting(
+      () => (hostSite = 'b'),
+      async () => {
+        await expect(payload.update({ collection: 'events', id: a.id, data: { summary: 'Edited' } as never, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+        expect((await rest(curatorA, 'PATCH', `/events/${a.id}`, { summary: 'Edited' })).status).toBe(404)
+        expect((await rest(curatorA, 'PATCH', `/events/${a.id}?draft=true`, { summary: 'Edited' })).status).toBe(404)
+        expect((await rest(curatorA, 'POST', '/events', { name: 'After hook new', site: 'a' })).status).toBe(404)
+        await expect(payload.create({ collection: 'events', data: { name: 'After hook new', site: 'a' } as never, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+      },
+    )
+    expect(await get(a.id)).toMatchObject({ site: 'a' })
+    expect((await get(a.id)).summary ?? null).toBeNull()
+    expect(await named('After hook new')).toBe(0)
+    const { totalDocs } = await payload.countVersions({ collection: 'events', where: { and: [{ parent: { equals: a.id } }, { 'version.site': { equals: 'b' } }] } })
+    expect(totalDocs).toBe(0)
+  })
+
+  it('a bulk edit where the hook moves the events: the whole edit is undone, Local API and REST', async () => {
+    const a1 = await mk('After hook bulk one', 'a')
+    const a2 = await mk('After hook bulk two', 'a')
+    await hosting(
+      () => (hostSite = 'b'),
+      async () => {
+        await expect(payload.update({ collection: 'events', where: { id: { in: [a1.id, a2.id] } }, data: { summary: 'Bulk' } as never, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+        expect((await rest(curatorA, 'PATCH', `/events?where[id][in][0]=${a1.id}&where[id][in][1]=${a2.id}`, { summary: 'Bulk' })).status).toBe(404)
+      },
+    )
+    for (const id of [a1.id, a2.id]) {
+      expect((await get(id)).site).toBe('a')
+      expect((await get(id)).summary ?? null).toBeNull()
+    }
+  })
+
+  it('a field hook that puts a date on a site B event after the check: the create and the edit are undone', async () => {
+    const a = await mk('After hook date own', 'a', { reusable: true })
+    const b = await mk('After hook date B', 'b', { reusable: true })
+    const d = await mkDate(a, 3)
+    await hosting(
+      () => (hostEvent = String(b.id)),
+      async () => {
+        await expect(payload.create({ collection: 'event-dates', data: { event: a.id, starts } as never, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+        expect((await rest(curatorA, 'POST', '/event-dates', { event: a.id, starts })).status).toBe(404)
+        await expect(payload.update({ collection: 'event-dates', id: d.id, data: { notes: 'Edited' } as never, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+      },
+    )
+    expect(await datesOf(b.id)).toBe(0)
+    expect(await datesOf(a.id)).toBe(1)
+    expect(await date(d.id)).toMatchObject({ event: a.id, site: 'a' })
+    expect((await date(d.id)).notes ?? null).toBeNull()
+  })
+
+  it('the same hooks are fine for callers allowed there, and for server code with no user', async () => {
+    const a = await mk('After hook allowed', 'a')
+    await hosting(
+      () => (hostSite = 'b'),
+      async () => {
+        await payload.update({ collection: 'events', id: a.id, data: { summary: 'Both sites' } as never, ...as(curatorAB) })
+        expect((await get(a.id)).site).toBe('b')
+        expect((await mk('After hook server', 'a')).site).toBe('b')
+      },
+    )
+  })
+})
+
+describe('only the plugin can mark a write as its own (2026-12-08, review)', () => {
+  it('a context flag from the caller changes nothing: the scope, the locked fields and the source all apply', async () => {
+    const a = await mk('Flag own', 'a', { reusable: true })
+    const b = await mk('Flag B', 'b', { reusable: true })
+    const flag = { context: { eventsInternal: true }, ...as(curatorA) }
+    await expect(payload.create({ collection: 'events', data: { name: 'Flag new B', site: 'b' } as never, ...flag })).rejects.toMatchObject({ status: 404 })
+    await expect(payload.update({ collection: 'events', id: a.id, data: { site: 'b' } as never, ...flag })).rejects.toMatchObject({ status: 404 })
+    await expect(payload.create({ collection: 'event-dates', data: { event: b.id, starts } as never, ...flag })).rejects.toMatchObject({ status: 404 })
+    const d = (await payload.create({ collection: 'event-dates', data: { event: a.id, starts, source: 'rule', slot: 'x' } as never, ...flag })) as unknown as EventDateDoc
+    expect(await date(d.id)).toMatchObject({ source: 'manual' })
+    await payload.update({ collection: 'events', id: a.id, data: { formerSlugs: ['taken'] } as never, context: { eventsInternal: true } })
+    expect((await get(a.id)).formerSlugs ?? []).toEqual([])
+    expect((await get(a.id)).site).toBe('a')
+    expect(await named('Flag new B')).toBe(0)
+    expect(await datesOf(b.id)).toBe(0)
+  })
+
+  it('a nested save from a site hook during the plugin’s own date writes is checked as the user', async () => {
+    const other = await mk('Nested other own', 'a')
+    const weekly = { every: 1, unit: 'week', weekdays: ['TH'], time: '19:00', durationMinutes: 120, ends: 'never', timezone: 'America/Phoenix', from: new Date().toISOString().slice(0, 10) }
+    await hosting(
+      () => (hostNested = { id: String(other.id), site: 'b' }),
+      async () => {
+        await expect(payload.create({ collection: 'events', data: { name: 'Nested recurring', site: 'a', recurring: true, rule: weekly, _status: 'published' } as never, draft: false, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+      },
+    )
+    expect((await get(other.id)).site).toBe('a')
+    expect(await named('Nested recurring')).toBe(0)
+  })
+
+  it('the plugin’s own writes still work for a curator: a recurring event’s dates, a rule change, and a split', async () => {
+    const weekly = { every: 1, unit: 'week', weekdays: ['TH'], time: '19:00', durationMinutes: 120, ends: 'never', timezone: 'America/Phoenix', from: new Date().toISOString().slice(0, 10) }
+    const res = await rest(curatorA, 'POST', '/events', { name: 'Own recurring', site: 'a', recurring: true, rule: weekly, _status: 'published' })
+    expect(res.status).toBe(201)
+    const id = res.body!.doc.id
+    const made = (await payload.find({ collection: 'event-dates', where: { event: { equals: id } }, limit: 0, pagination: false, depth: 0 })).docs as unknown as EventDateDoc[]
+    expect(made.length).toBeGreaterThan(10)
+    for (const d of made) expect(d).toMatchObject({ source: 'rule', site: 'a' })
+    expect((await rest(curatorA, 'PATCH', `/events/${id}`, { rule: { ...weekly, time: '18:00' } })).status).toBe(200)
+    const redone = (await payload.find({ collection: 'event-dates', where: { event: { equals: id } }, limit: 0, pagination: false, depth: 0 })).docs as unknown as EventDateDoc[]
+    expect(redone.every((d) => d.source === 'rule' && !d.edited && new Date(d.starts).getUTCHours() === 1)).toBe(true)
+    const split = await rest(curatorA, 'POST', `/events/${id}/arrange`, { allIndividual: true, apply: true })
+    expect(split.status).toBe(200)
+  })
+})
+
+describe('a query that limits nothing is a no (2026-12-08, review)', () => {
+  const orRule: Access = ({ req }) => {
+    const u = req.user as unknown as Who | null
+    if (u?.role === 'platform') return true
+    return { or: (u?.sites ?? []).map((s) => ({ site: { equals: s } })) }
+  }
+
+  it('a curator with no sites can’t add, move or delete dates on site B events, or rename one', async () => {
+    const b = await mk('Empty or B', 'b', { reusable: true })
+    const b2 = await mk('Empty or B two', 'b', { reusable: true })
+    const d = await mkDate(b, 4)
+    await withRule(orRule, async () => {
+      await expect(payload.create({ collection: 'event-dates', data: { event: b.id, starts } as never, ...as(curatorNone) })).rejects.toMatchObject({ status: 403 })
+      await expect(payload.update({ collection: 'event-dates', id: d.id, data: { event: b2.id } as never, ...as(curatorNone) })).rejects.toMatchObject({ status: 403 })
+      await expect(payload.delete({ collection: 'event-dates', id: d.id, ...as(curatorNone) })).rejects.toMatchObject({ status: 403 })
+      await expect(payload.update({ collection: 'events', id: b.id, data: { name: 'Renamed' } as never, ...as(curatorNone) })).rejects.toMatchObject({ status: 403 })
+      expect((await rest(curatorNone, 'PATCH', `/events/${b.id}`, { name: 'Renamed' })).status).toBe(403)
+      // The same rule still scopes a curator who has sites.
+      await payload.update({ collection: 'events', id: (await mk('Empty or A', 'a')).id, data: { summary: 'ok' } as never, ...as(curatorA) })
+    })
+    expect(await get(b.id)).toMatchObject({ name: 'Empty or B' })
+    expect(await date(d.id)).toMatchObject({ event: b.id })
+    expect(await datesOf(b.id)).toBe(1)
+  })
+
+  it('empty and degenerate shapes are not queries', () => {
+    for (const w of [{}, { or: [] }, { and: [] }, { site: {} }, { or: [{}] }, { and: [{ site: { in: ['a'] } }, {}] }, { site: { equals: undefined } }, { site: { made_up: 'a' } }, { site: 'a' }])
+      expect(asWhere(w), JSON.stringify(w)).toBeNull()
+    for (const w of [{ site: { in: [] } }, { or: [{ site: { equals: 'a' } }] }, { and: [{ site: { in: ['a'] } }, { name: { exists: true } }] }]) expect(asWhere(w), JSON.stringify(w)).toEqual(w)
+  })
+})
+
+describe('values a field can’t hold, and lists (2026-12-08, review)', () => {
+  it('a list or an object sent for the text site is refused cleanly, never a 500', async () => {
+    await expect(payload.create({ collection: 'events', data: { name: 'Odd site list', site: ['a'] } as never, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+    await expect(payload.create({ collection: 'events', data: { name: 'Odd site object', site: { id: 'a' } } as never, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+    expect((await rest(curatorA, 'POST', '/events', { name: 'Odd site rest', site: ['a'] })).status).toBe(404)
+    for (const n of ['Odd site list', 'Odd site object', 'Odd site rest']) expect(await named(n)).toBe(0)
+  })
+
+  it('a list field is inside the query only when every value is', async () => {
+    const a = await mk('Regions own', 'a', { regions: ['north'] })
+    await withRule((() => ({ regions: { in: ['north'] } })) as Access, async () => {
+      await expect(payload.create({ collection: 'events', data: { name: 'Regions both', site: 'a', regions: ['north', 'south'] } as never, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+      await expect(payload.update({ collection: 'events', id: a.id, data: { regions: ['north', 'south'] } as never, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+      expect((await payload.create({ collection: 'events', data: { name: 'Regions north', site: 'a', regions: ['north'] } as never, ...as(curatorA) })).id).toBeTruthy()
+    })
+    expect(await named('Regions both')).toBe(0)
+    expect((await get(a.id)).regions).toEqual(['north'])
   })
 })

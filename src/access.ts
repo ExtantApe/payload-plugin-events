@@ -11,12 +11,28 @@ export const adminUsersOnly: Access = ({ req }) => {
   return typeof adminCollection === 'string' && adminCollection !== '' && collection === adminCollection
 }
 
-/** A query Payload can apply: a plain object with at least one key. An empty one would match every event, so it's not one. */
-export const asWhere = (v: unknown): Where | null => {
-  if (v === null || typeof v !== 'object' || Array.isArray(v)) return null
+const OPERATORS = new Set(['equals', 'contains', 'not_equals', 'in', 'all', 'not_in', 'exists', 'greater_than', 'greater_than_equal', 'less_than', 'less_than_equal', 'like', 'not_like', 'within', 'intersects', 'near'])
+const plainObject = (v: unknown): v is Record<string, unknown> => {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false
   const proto = Object.getPrototypeOf(v)
-  return (proto === Object.prototype || proto === null) && Object.keys(v).length > 0 ? (v as Where) : null
+  return proto === Object.prototype || proto === null
 }
+/**
+ * Whether every part of a query limits something. Payload and MongoDB read an empty query, an empty `and` or `or`, and
+ * an empty condition on a field as matching everything, so none of them counts (2026-12-08). Each field's condition
+ * must use Payload's own operators, with a value.
+ */
+function limits(w: unknown, depth: number): boolean {
+  if (depth > 20 || !plainObject(w) || !Object.keys(w).length) return false
+  return Object.entries(w).every(([k, v]) =>
+    k === 'and' || k === 'or'
+      ? Array.isArray(v) && v.length > 0 && v.every((part) => limits(part, depth + 1))
+      : plainObject(v) && Object.keys(v).length > 0 && Object.entries(v).every(([op, value]) => OPERATORS.has(op) && value !== undefined),
+  )
+}
+
+/** A query Payload can apply that limits what it matches. Anything that would match every event is not one. */
+export const asWhere = (v: unknown): Where | null => (limits(v, 0) ? (v as Where) : null)
 
 /**
  * What a write rule's answer allows: `true` (everything), a query (only events inside it), or `null` (nothing).

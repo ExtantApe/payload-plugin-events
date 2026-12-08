@@ -4,6 +4,8 @@ import { buildConfig, getPayload, type CollectionConfig, type Config, type Paylo
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { events, type EventDoc } from '../src/index.js'
+import { isPluginWrite } from '../src/collections.js'
+import { isPluginReq } from '../src/request.js'
 import { asPlugin } from '../src/sync.js'
 
 // Payload runs a bulk update's documents in parallel on one request. These tests hold one event's date work open at a
@@ -50,7 +52,7 @@ const gateDates =
                     g.reach()
                     await g.opened
                   }
-                  seen.push({ event, internal: req.context?.eventsInternal === true })
+                  seen.push({ event, internal: isPluginWrite(req) })
                 },
                 ...(col.hooks?.beforeDelete ?? []),
               ],
@@ -108,15 +110,15 @@ describe('asPlugin', () => {
     const g = gate()
     const order: string[] = []
     const a = asPlugin(req, async (r) => {
-      order.push(`a: ${r.context.eventsInternal}`)
+      order.push(`a: ${isPluginReq(r)}`)
       g.reach()
       await g.opened
-      order.push(`a after b: ${r.context.eventsInternal}`)
+      order.push(`a after b: ${isPluginReq(r)}`)
     })
     await g.reached
-    expect(req.context.eventsInternal).toBeUndefined()
-    await asPlugin(req, async (r) => void order.push(`b: ${r.context.eventsInternal}`))
-    expect(req.context.eventsInternal).toBeUndefined()
+    expect(isPluginReq(req)).toBe(false)
+    await asPlugin(req, async (r) => void order.push(`b: ${isPluginReq(r)}`))
+    expect(isPluginReq(req)).toBe(false)
     g.open()
     await a
     expect(order).toEqual(['a: true', 'b: true', 'a after b: true'])
@@ -151,12 +153,12 @@ describe('a bulk update of two recurring events on one request', () => {
     // finishes while the second is still held, so a mark put back on the shared request would clear the second's.
     await holding.first.reached
     await holding.second.reached
-    expect(req.context.eventsInternal).toBeUndefined()
+    expect(isPluginReq(req)).toBe(false)
     const [first] = holding.events
     const firstDone = new Promise<void>((resolve) => syncedOnce.set(first!, resolve))
     holding.first.open()
     await firstDone
-    expect(req.context.eventsInternal).toBeUndefined()
+    expect(isPluginReq(req)).toBe(false)
     holding.second.open()
     await bulk
     holding = null

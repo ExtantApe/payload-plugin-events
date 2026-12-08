@@ -13,3 +13,19 @@ export function childReq(req: PayloadRequest, context: Record<string, unknown> =
   child.context = { ...req.context, ...context }
   return child
 }
+
+/**
+ * The requests the plugin made for its own writes, kept in the plugin's own memory. Nothing in `req.context` can claim
+ * this, and a request is only in here if the plugin made it: a nested call made from a hook gets a request of its own,
+ * which isn't.
+ */
+const pluginOwn = new WeakSet<PayloadRequest>()
+
+/** A request for one of the plugin's own writes: `childReq`, marked as the plugin's. Passed explicitly, never inherited. */
+export function pluginReq(req: PayloadRequest, context: Record<string, unknown> = {}): PayloadRequest {
+  const child = childReq(req, context)
+  pluginOwn.add(child)
+  return child
+}
+
+export const isPluginReq = (req: PayloadRequest | undefined | null) => Boolean(req && pluginOwn.has(req))

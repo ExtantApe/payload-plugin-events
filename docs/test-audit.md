@@ -2,6 +2,23 @@
 
 Newest first.
 
+## 2026-12-08: after the security review (K1138)
+
+Suite: 93 tests before, 104 after (`npm test`).
+
+- **Promises.** A site hook running after the plugin's check can't put an event or a date outside the caller's scope. Nothing a caller passes marks a write as the plugin's, and a nested save from a hook is checked as the user. A query that limits nothing is a no. A list is inside only when every value is. A value of the wrong shape is refused before the database.
+- **Gaps found.** The check ran before the field hooks. The plugin's mark was a `context` key that a caller could pass and a nested call inherited. `{ or: [] }`, `{ and: [] }` and `{ site: {} }` counted as queries. A list matched if any value did. A list sent for a text field reached MongoDB and gave a 500.
+- **Added (11), in `test/site-scope.test.ts`.**
+  - After-save (4): a field hook that moves an event to site B, for a Local API edit, REST edit, REST draft and REST and Local API creates, with no version left on site B; a bulk edit through the Local API and REST undone whole; a field hook that moves a date to a site B event, on create (Local API and REST) and on an edit; the same hooks for a curator of both sites and for server code with no user.
+  - The plugin's mark (3): `context: { eventsInternal: true }` from a curator doesn't skip the scope on events or dates, the locked fields or the source; a site date hook that makes a nested save with its request during the plugin's own date writes is checked as the curator; a curator's recurring event by REST makes rule dates on site A, a rule change redoes them, and a split works.
+  - Queries (2): a curator with no sites under `{ or: [] }` can't add, move or delete dates on site B events or rename one (Local API and REST); empty and degenerate shapes aren't queries, and real ones still are.
+  - Values (2): a list or object for the text site is a 404 by the Local API and REST; a list field is inside only when every value is, on create and edit.
+  - Changed: the query reader's unit test now expects lists to match only when every value does.
+- **Moved off the context flag.** `test/child-req.test.ts` reads the mark through `isPluginWrite` and `isPluginReq`, and `test/events.test.ts` writes its plugin-made dates through `asPlugin`.
+- **Failed first.** With `src/` put back to `b188e14`, 10 of the new or changed tests failed. The 2 that passed check that allowed callers and the plugin's own writes still work.
+- **Also run.** Whitehat's `lintDirectory` on `src` (pass) and `runContextLeakCheck` on a recurring create, a rule change, "not a duplicate", merge, split, `syncDates` and `topUpRecurring` (all pass).
+- **Skipped.** A database without transactions (the after-save check can't undo there; documented), GraphQL writes of dates, PostgreSQL and SQLite, the admin screens, and a real site.
+
 ## 2026-12-08: what is saved stays inside the write scope (K1138)
 
 Suite: 75 tests before, 93 after (`npm test`; all new ones in `test/site-scope.test.ts`, its own in-memory MongoDB replica set, made-up events and users, driven through the Local API, Payload's REST handler with signed-in tokens, and GraphQL).

@@ -11,6 +11,8 @@ import { insideScope } from './access.js'
  * Payload understands works there. A condition on a field the write sets or changes is worked out here, and only
  * `equals`, `not_equals`, `in`, `not_in` and `exists` on a top-level field are understood. Anything else on a changed
  * field (another operator, a nested path, an odd shape) counts as outside, so an answer the plugin can't read is a no.
+ * A list (a field with many values) is inside `equals` or `in` only when every value is, so a caller can't add a value
+ * outside their scope next to one inside it. A list or an object sent for a field that holds one plain value is outside.
  */
 export async function wouldBeInside(
   req: PayloadRequest,
@@ -23,7 +25,7 @@ export async function wouldBeInside(
   const leaf = async (path: string, condition: unknown): Promise<boolean> => {
     const root = path.split('.')[0]!
     if (!changed(root)) return insideScope(req, collection, { [path]: condition } as Where, [saved!.id])
-    if (path.includes('.')) return false
+    if (path.includes('.') || !fitsField(req, collection, root, doc[root])) return false
     return matches(doc[root], condition)
   }
   const where = async (w: unknown, depth: number): Promise<boolean> => {
@@ -43,6 +45,17 @@ export async function wouldBeInside(
   } catch {
     return false
   }
+}
+
+/** Whether a value has the shape its field holds. Unknown fields (no config to hand) are left to `matches`. */
+function fitsField(req: PayloadRequest, collection: string, name: string, value: unknown): boolean {
+  const fields = (req.payload?.collections?.[collection as never] as { config?: { flattenedFields?: { name: string; type: string; hasMany?: boolean }[] } } | undefined)?.config?.flattenedFields
+  const field = fields?.find((f) => f.name === name)
+  if (!field || value === null || value === undefined) return true
+  const relation = field.type === 'relationship' || field.type === 'upload'
+  if (Array.isArray(value)) return Boolean(field.hasMany) && value.every((v) => v === null || typeof v !== 'object' || (relation && isPlain(v)))
+  if (typeof value === 'object') return relation && isPlain(value)
+  return true
 }
 
 const isPlain = (v: unknown): v is Record<string, unknown> => {
@@ -65,11 +78,13 @@ const sameValue = (a: unknown, b: unknown) => JSON.stringify(keys(a)) === JSON.s
 function matches(value: unknown, condition: unknown): boolean {
   if (!isPlain(condition) || !Object.keys(condition).length) return false
   const mine = keys(value)
-  const present = mine.some((k) => k !== null)
+  const values = mine.filter((k) => k !== null)
+  const present = values.length > 0
   for (const [op, wanted] of Object.entries(condition)) {
+    if (wanted === undefined) return false
     switch (op) {
       case 'equals':
-        if (!(wanted === null ? !present : mine.includes(key(wanted)))) return false
+        if (!(wanted === null ? !present : present && values.every((k) => k === key(wanted)))) return false
         break
       case 'not_equals':
         if (wanted === null ? !present : mine.includes(key(wanted))) return false
@@ -77,7 +92,7 @@ function matches(value: unknown, condition: unknown): boolean {
       case 'in': {
         if (!Array.isArray(wanted)) return false
         const list = wanted.map(key)
-        if (!mine.some((k) => list.includes(k))) return false
+        if (!(present ? values.every((k) => list.includes(k)) : list.includes(null))) return false
         break
       }
       case 'not_in': {

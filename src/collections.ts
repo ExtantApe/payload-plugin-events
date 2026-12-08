@@ -4,11 +4,19 @@ import { adminUsersOnly, insideScope, isWriteConflict, strictWrite, writeScope }
 import { timezoneField, venueFields, ruleFields } from './fields.js'
 import { describeRule, nextOccurrences, ruleFingerprint, ruleProblems } from './rules.js'
 import { asPlugin, dayOf, eventsOptions, idOf, protection, ruleOf, syncDates } from './sync.js'
-import { childReq } from './request.js'
+import { childReq, isPluginReq, pluginReq } from './request.js'
 import { wouldBeInside } from './scope.js'
 import type { EventDateDoc, EventDoc, ResolvedEventsOptions, Venue } from './types.js'
 
-const internal = (req: PayloadRequest) => req.context?.eventsInternal === true
+/**
+ * The requests of the plugin's own creates, updates and deletes, as made by both collections' `beforeOperation` hook
+ * from a request the plugin marked (`pluginReq`). Kept here: no `req.context` value counts, and a nested call made from
+ * a hook with the hook's request gets a fresh copy that isn't in here.
+ */
+const pluginOps = new WeakSet<PayloadRequest>()
+const internal = (req: PayloadRequest) => pluginOps.has(req)
+/** For tests: whether a hook's request is one of the plugin's own writes. */
+export const isPluginWrite = internal
 const bad = (message: string): never => {
   throw new APIError(message, 400, undefined, true)
 }
@@ -23,7 +31,7 @@ const slugify = (s: string) =>
 
 /**
  * Fields only Events sets. A value sent by anyone else, through REST, GraphQL or the Local API, is dropped: a new
- * record starts without it and an edit keeps what was there. Only the plugin's own writes (`eventsInternal`) set them.
+ * record starts without it and an edit keeps what was there. Only the plugin's own writes set them.
  */
 const EVENT_LOCKED = ['ruleSummary', 'ruleFingerprint', 'formerSlugs']
 const DATE_LOCKED = ['source', 'edited', 'slot', 'generatedBy']
@@ -54,14 +62,38 @@ const recordSkippedAccess = ({ args, operation, overrideAccess }: { args: { req:
     accessSkipped.delete(args.req)
     return args
   }
-  if (operation !== 'create' && operation !== 'update') return args
+  const own = isPluginReq(args.req)
+  const writes = operation === 'create' || operation === 'update'
+  // The plugin's own marked request never reaches a hook, a read's included: hooks get a copy, marked only for writes.
+  if (!writes && !own) return args
   const req = childReq(args.req)
-  if (overrideAccess === true) accessSkipped.add(req)
+  if (own && (writes || operation === 'delete')) pluginOps.add(req)
+  if (writes && overrideAccess === true) accessSkipped.add(req)
   return { ...args, req }
 }
 
 /** Server code that skipped access and passed no user is trusted, as Payload trusts it. So are the plugin's own writes. */
 const trusted = (req: PayloadRequest) => internal(req) || (accessSkipped.has(req) && !req.user)
+
+/**
+ * A save refused after it was written, by the after-save check. A bulk update reports one document's error and still
+ * commits the rest of its transaction, so the collection's `afterOperation` hook refuses the whole operation, which
+ * undoes the transaction.
+ */
+const refusedAfterSave = new WeakMap<PayloadRequest, string>()
+const refuseSaved = (req: PayloadRequest, message: string): never => {
+  refusedAfterSave.set(req, message)
+  return notFound(message)
+}
+const refuseWholeOperation = ({ args, req }: { args: { req?: PayloadRequest }; req?: PayloadRequest }) => {
+  for (const r of [args?.req, req]) {
+    const message = r && refusedAfterSave.get(r)
+    if (message) {
+      refusedAfterSave.delete(r!)
+      notFound(message)
+    }
+  }
+}
 
 const notFound = (message = 'Event not found.'): never => {
   throw new APIError(message, 404, undefined, true)
@@ -211,7 +243,15 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
         },
       ],
       afterChange: [
-        async ({ doc, previousDoc, req }) => {
+        async ({ doc, previousDoc, operation, req }) => {
+          // The event as saved, after every field hook and the site's own hooks, must still be inside the caller's
+          // write scope. Checked before anything else here, inside the save's transaction, so a refusal undoes the save
+          // and leaves no mirror marks or dates.
+          if (!trusted(req)) {
+            const saved = operation === 'update' && previousDoc?.id !== undefined ? { id: doc.id, doc: previousDoc as Record<string, unknown> } : undefined
+            const scope = await writeScope(rule, { req, id: doc.id, data: doc } as never)
+            if (!scope || (scope !== true && !(await wouldBeInside(req, o.events, scope, doc as Record<string, unknown>, saved)))) refuseSaved(req, OUTSIDE)
+          }
           // "Not a duplicate" holds both ways. The plugin's own mirror write doesn't mirror again.
           const before = new Set((previousDoc?.notDuplicateOf ?? []).map(idOf))
           if (!internal(req))
@@ -222,7 +262,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
                 const theirs = (e?.notDuplicateOf ?? []).map(idOf)
                 // Checked in beforeChange against the caller's own scope; this write is the plugin's.
                 if (e && !theirs.includes(String(doc.id)))
-                  await req.payload.update({ collection: o.events as never, id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] } as never, overrideAccess: true, req: childReq(req, { eventsSkipSync: true, eventsInternal: true }) })
+                  await req.payload.update({ collection: o.events as never, id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] } as never, overrideAccess: true, req: pluginReq(req, { eventsSkipSync: true }) })
               })
           if (req.context?.eventsSkipSync) return doc
           const changed = doc.ruleFingerprint !== previousDoc?.ruleFingerprint || doc.recurring !== previousDoc?.recurring || doc._status !== previousDoc?._status
@@ -239,6 +279,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
           }
         },
       ],
+      afterOperation: [refuseWholeOperation as never],
       afterError: [conflictAnswer],
       afterDelete: [
         async ({ id, req }) => {
@@ -375,6 +416,19 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
           return data
         },
       ],
+      afterChange: [
+        // The event the date ended up on, after every field hook and the site's own hooks, must be one the caller may
+        // change. Inside the save's transaction, so a refusal undoes it.
+        async ({ doc, previousDoc, operation, req }) => {
+          const eventId = idOf(doc.event)
+          if (!trusted(req) && (operation === 'create' || idOf(previousDoc?.event) !== eventId)) {
+            const scope = doc.event == null ? null : await writeScope(rule, { req, id: eventId } as never)
+            if (!scope || (scope !== true && !(await insideScope(req, o.events, scope, [eventId])))) refuseSaved(req, 'Event not found.')
+          }
+          return doc
+        },
+      ],
+      afterOperation: [refuseWholeOperation as never],
       beforeDelete: [
         async ({ id, req }) => {
           if (internal(req) || !o.protectDate) return

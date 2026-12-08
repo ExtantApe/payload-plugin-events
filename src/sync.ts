@@ -1,6 +1,6 @@
 import { createLocalReq, type Payload, type PayloadRequest } from 'payload'
 
-import { childReq } from './request.js'
+import { pluginReq } from './request.js'
 import { occurrences, ruleFingerprint, ruleProblems, type RepeatRule } from './rules.js'
 import type { EventDateDoc, EventDoc, ResolvedEventsOptions } from './types.js'
 
@@ -39,11 +39,12 @@ export function ruleOf(stored: Partial<Record<string, unknown>> | null | undefin
 
 /**
  * Runs `fn` marked as the plugin's own work (no "edited" marks, no protection prompts), on a request of its own. The
- * caller's request, and any sibling document running in parallel on it, never sees the mark.
+ * caller's request, and any sibling document running in parallel on it, never sees the mark. The mark is kept in the
+ * plugin's memory, never in `req.context`, so a caller can't set it and a nested call from a hook doesn't inherit it.
  */
 export async function asPlugin<T, R extends PayloadRequest | undefined>(req: R, fn: (req: R) => Promise<T>): Promise<T> {
   if (!req) return fn(req)
-  return fn(childReq(req, { eventsInternal: true }) as R)
+  return fn(pluginReq(req) as R)
 }
 
 /** Said when `protectDate` answers something other than a reason or `null`. */
@@ -88,7 +89,8 @@ export async function syncDates(payload: Payload, event: EventDoc, opts: { now?:
   await asPlugin(base, async (req) => {
     for (const d of future) {
       if (d.edited || (fp && d.generatedBy === fp)) continue
-      if (await protection(o, { req, date: d, action: 'delete' })) continue
+      // The site's check gets the caller's request, not the plugin's marked one.
+      if (await protection(o, { req: base, date: d, action: 'delete' })) continue
       await payload.delete({ collection: o.dates as never, id: d.id, overrideAccess: true, req })
       removed++
     }
