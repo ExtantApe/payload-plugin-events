@@ -20,16 +20,33 @@ const plainObject = (v: unknown): v is Record<string, unknown> => {
 /**
  * Whether every part of a query limits something. Payload and MongoDB read an empty query, an empty `and` or `or`, and
  * an empty condition on a field as matching everything, so none of them counts (2026-12-08). Each field's condition
- * must use Payload's own operators, with a value. `equals`, `in` and `all` must name real values: MongoDB reads
- * `undefined` as `null`, and `null` or an empty string would grant every event with no site.
+ * must use Payload's own operators, with a real value: MongoDB reads `undefined` as `null`, and `null` or an empty
+ * string would grant every event with no site (`equals`), or every event (`like: ''`, `contains: ''`). Values the
+ * database can't compare (a list or object for `equals`, say) are refused here, not left to fail as a 500. The host's
+ * explicit "any value" forms stay: `not_equals: ''` or `null`, `not_in: [null]`, and `exists`.
  */
 const blank = (v: unknown) => v === undefined || v === null || v === ''
+const scalar = (v: unknown) => typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || v instanceof Date
 const usable = (op: string, value: unknown) => {
   if (value === undefined) return false
-  if (op === 'equals') return !blank(value)
-  if (op === 'in' || op === 'all') return Array.isArray(value) && !value.some(blank)
-  if (op === 'not_in') return Array.isArray(value) && !value.some((x) => x === undefined)
-  return true
+  switch (op) {
+    case 'not_equals':
+      return value === null || scalar(value)
+    case 'not_in':
+      return Array.isArray(value) && value.every((x) => x === null || scalar(x))
+    case 'in':
+    case 'all':
+      return Array.isArray(value) && value.every((x) => !blank(x) && scalar(x))
+    case 'exists':
+      return value === true || value === false || value === 'true' || value === 'false'
+    case 'near':
+    case 'within':
+    case 'intersects':
+      return !blank(value)
+    default:
+      // equals, contains, like, not_like and the comparisons: one real value.
+      return !blank(value) && scalar(value)
+  }
 }
 function limits(w: unknown, depth: number): boolean {
   if (depth > 20 || !plainObject(w) || !Object.keys(w).length) return false

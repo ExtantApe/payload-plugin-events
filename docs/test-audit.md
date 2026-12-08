@@ -2,6 +2,17 @@
 
 Newest first.
 
+## 2026-12-08: third security review (K1138)
+
+Suite: 113 tests before, 118 after (`npm test`).
+
+- **Promises.** A rule's answer that names only a blank or odd value grants nothing and never gives a 500. A query-scoped save is written only inside a live transaction, checked again after the site's own hooks. A refusal never says "wasn't saved" about a save it couldn't undo.
+- **Gaps found.** `like: ''`, `contains: ''` and `greater_than: ''` counted as queries. `equals: []` and `equals: {}` reached the database and gave a 500. A made-up transaction id passed. A site hook's failed nested write could end the transaction after the check, and the after-save refusal still said "wasn't saved" with the save kept.
+- **Added (5), in `test/site-scope.test.ts`.** A curator with no sites under `like: ''`, `contains: ''` and `greater_than: ''` can't edit a site B event, single, bulk or REST; a site `beforeChange` hook whose failed nested write ends the transaction, with a field hook moving the site, gets a 403 with nothing written; a transaction lost after the last check gets a 500 saying the save may have been kept; a made-up id, a made-up id behind a promise, and a finished id each count as none, for an event edit and a date create; `equals: []`, `equals: {}` and `not_equals: ['a']` are a clean 403 by the Local API and REST. The query-shape test gained the blank and odd cases, and the "any site" forms that still count.
+- **Failed first.** With `src/` put back to `fb42f1c`, all 5 new tests and the query-shape test failed.
+- **Probe.** The third-review probe, rerun: blank shapes refused, made-up and finished transaction ids refused with nothing stored, the transaction-killing hook refused with nothing stored. Its nested restore from a hook is now refused too: it calls the test's own Payload instance inside a REST request served by another instance, which holds no session for that transaction, so it would have written outside it.
+- **Skipped.** PostgreSQL and SQLite (the session lookup is written for any adapter with a `sessions` map, but only MongoDB is run here), GraphQL writes of dates, the admin screens, and a real site.
+
 ## 2026-12-08: second security review (K1138)
 
 Suite: 104 tests before, 113 after (`npm test`).

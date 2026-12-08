@@ -2,7 +2,7 @@ import { configToSchema } from '@payloadcms/graphql'
 import { mongooseAdapter } from '@payloadcms/db-mongodb'
 import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { createRequire } from 'node:module'
-import { buildConfig, createLocalReq, getPayload, handleEndpoints, type Access, type CollectionConfig, type Config, type Payload, type PayloadRequest, type Where } from 'payload'
+import { buildConfig, commitTransaction, createLocalReq, getPayload, handleEndpoints, initTransaction, type Access, type CollectionConfig, type Config, type Payload, type PayloadRequest, type Where } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { asWhere } from '../src/access.js'
@@ -54,6 +54,10 @@ let hostNested: { id: string; site: string } | null = null
 /** An event `afterChange` hook that runs `run` with its own request when the event `target` is saved, and keeps the outcome. */
 let hostOnEvent: { target: string; run: (req: PayloadRequest) => Promise<unknown> } | null = null
 const hostOutcomes: { ok: boolean; status?: number }[] = []
+/** An event `beforeChange` hook, after the plugin's, that runs `run` with the save's request and keeps any error to itself. */
+let hostBefore: ((req: PayloadRequest) => Promise<unknown>) | null = null
+/** The same, run from the event's `site` field hook, which comes after the plugin's last check. */
+let hostFieldBefore: ((req: PayloadRequest) => Promise<unknown>) | null = null
 const hosting = async (set: () => void, body: () => Promise<void>) => {
   set()
   try {
@@ -62,6 +66,8 @@ const hosting = async (set: () => void, body: () => Promise<void>) => {
     hostSite = hostEvent = null
     hostNested = null
     hostOnEvent = null
+    hostBefore = null
+    hostFieldBefore = null
   }
 }
 
@@ -73,12 +79,39 @@ const addSite = (): ((c: Config) => Config) => (c) => ({
         ...col,
         fields: [
           ...col.fields,
-          { name: 'site', type: 'text', index: true, hooks: { beforeChange: [({ value }) => hostSite ?? value] } },
+          {
+            name: 'site',
+            type: 'text',
+            index: true,
+            hooks: {
+              beforeChange: [
+                async ({ value, req }) => {
+                  const run = hostFieldBefore
+                  if (run) {
+                    hostFieldBefore = null
+                    await run(req).catch(() => undefined)
+                  }
+                  return hostSite ?? value
+                },
+              ],
+            },
+          },
           { name: 'regions', type: 'text', hasMany: true },
           { name: 'place', type: 'relationship', relationTo: ['users'] },
         ],
         hooks: {
           ...col.hooks,
+          beforeChange: [
+            ...(col.hooks?.beforeChange ?? []),
+            async ({ data, req }) => {
+              const run = hostBefore
+              if (run) {
+                hostBefore = null
+                await run(req).catch(() => undefined)
+              }
+              return data
+            },
+          ],
           afterChange: [
             ...(col.hooks?.afterChange ?? []),
             async ({ doc, req }) => {
@@ -561,9 +594,9 @@ describe('a query that limits nothing is a no (2026-12-08, review)', () => {
   })
 
   it('empty and degenerate shapes are not queries', () => {
-    for (const w of [{}, { or: [] }, { and: [] }, { site: {} }, { site: { in: [undefined] } }, { site: { in: [''] } }, { site: { in: [null] } }, { site: { in: ['a', ''] } }, { site: { equals: '' } }, { site: { equals: null } }, { site: { in: 'a' } }, { site: { not_in: [undefined] } }, { or: [{}] }, { and: [{ site: { in: ['a'] } }, {}] }, { site: { equals: undefined } }, { site: { made_up: 'a' } }, { site: 'a' }])
+    for (const w of [{}, { or: [] }, { and: [] }, { site: {} }, { site: { in: [undefined] } }, { site: { in: [''] } }, { site: { in: [null] } }, { site: { in: ['a', ''] } }, { site: { equals: '' } }, { site: { equals: null } }, { site: { in: 'a' } }, { site: { not_in: [undefined] } }, { site: { like: '' } }, { site: { contains: '' } }, { site: { greater_than: '' } }, { site: { like: null } }, { site: { not_like: '' } }, { site: { equals: [] } }, { site: { equals: {} } }, { site: { not_equals: ['a'] } }, { site: { in: [['a']] } }, { site: { exists: 'yes' } }, { or: [{}] }, { and: [{ site: { in: ['a'] } }, {}] }, { site: { equals: undefined } }, { site: { made_up: 'a' } }, { site: 'a' }])
       expect(asWhere(w), JSON.stringify(w)).toBeNull()
-    for (const w of [{ site: { in: [] } }, { or: [{ site: { equals: 'a' } }] }, { and: [{ site: { in: ['a'] } }, { name: { exists: true } }] }]) expect(asWhere(w), JSON.stringify(w)).toEqual(w)
+    for (const w of [{ site: { not_equals: '' } }, { site: { not_equals: null } }, { site: { not_in: [null] } }, { site: { exists: true } }, { site: { like: 'a' } }, { site: { in: [] } }, { or: [{ site: { equals: 'a' } }] }, { and: [{ site: { in: ['a'] } }, { name: { exists: true } }] }]) expect(asWhere(w), JSON.stringify(w)).toEqual(w)
   })
 })
 
@@ -693,5 +726,88 @@ describe('plugin writes for a user, transactions, nested deletes, values and ski
     const after = (await payload.find({ collection: 'event-dates', where: { event: { equals: r.id } }, limit: 0, pagination: false, depth: 0 })).docs as unknown as EventDateDoc[]
     expect(after.map((d) => String(d.id)).sort()).not.toEqual(before)
     expect(after.every((d) => new Date(d.starts).getUTCDay() === 2)).toBe(true) // Monday 19:00 Phoenix = Tuesday 02:00 UTC
+  })
+})
+
+describe('third review: blank operators, lost transactions, made-up ids, values the database can’t compare (2026-12-08)', () => {
+  it('a rule whose query only names an empty value grants nothing, single or bulk', async () => {
+    const b = await mk('Blank like B', 'b')
+    for (const answer of [{ site: { like: '' } }, { site: { contains: '' } }, { site: { greater_than: '' } }])
+      await withRule((({ req }) => ((req.user as unknown as Who | null)?.role === 'curator' ? answer : false)) as Access, async () => {
+        await expect(payload.update({ collection: 'events', id: b.id, data: { summary: 'Blank' } as never, ...as(curatorNone) }), JSON.stringify(answer)).rejects.toMatchObject({ status: 403 })
+        const bulk = await payload.update({ collection: 'events', where: { id: { equals: b.id } }, data: { summary: 'Blank' } as never, ...as(curatorNone) }).catch((e) => ({ docs: [], status: e.status }))
+        expect(bulk.docs, JSON.stringify(answer)).toHaveLength(0)
+        expect((await rest(curatorNone, 'PATCH', `/events/${b.id}`, { summary: 'Blank' })).status).toBe(403)
+      })
+    expect((await get(b.id)).summary ?? null).toBeNull()
+  })
+
+  it('a site hook whose failed nested write ends the transaction: the save is refused before it’s written', async () => {
+    const a = await mk('Lost transaction own', 'a')
+    const b = await mk('Lost transaction B', 'b')
+    await hosting(
+      () => {
+        hostSite = 'b'
+        hostBefore = (req) => payload.update({ collection: 'events', id: b.id, data: { summary: 'Nope' } as never, overrideAccess: false, user: req.user, req })
+      },
+      async () => {
+        const res = await rest(curatorA, 'PATCH', `/events/${a.id}`, { name: 'Lost transaction renamed' })
+        expect(res.status).toBe(403)
+        expect(res.body?.errors?.[0]?.message).toMatch(/wasn’t saved/)
+      },
+    )
+    expect(await get(a.id)).toMatchObject({ site: 'a', name: 'Lost transaction own' })
+    expect((await get(b.id)).summary ?? null).toBeNull()
+  })
+
+  it('if the transaction ends after the last check, the refusal says the save may have been kept', async () => {
+    const a = await mk('Late loss own', 'a')
+    const b = await mk('Late loss B', 'b')
+    await hosting(
+      () => {
+        hostSite = 'b'
+        hostFieldBefore = (req) => payload.update({ collection: 'events', id: b.id, data: { summary: 'Nope' } as never, overrideAccess: false, user: req.user, req })
+      },
+      async () => {
+        const res = await rest(curatorA, 'PATCH', `/events/${a.id}`, { summary: 'Late loss' })
+        expect(res.status).toBe(500)
+        expect(res.body?.errors?.[0]?.message).toMatch(/may have been kept/)
+      },
+    )
+  })
+
+  it('a made-up or finished transaction id counts as none', async () => {
+    const a = await mk('Made-up transaction own', 'a', { reusable: true })
+    // A fresh request each time: a refused save ends the request's transaction id, and the next save would start a real one.
+    const withId = async (id: unknown) => {
+      const req = (await createLocalReq({ user: curatorA as never }, payload)) as PayloadRequest
+      req.user = curatorA as never
+      req.transactionID = id as never
+      return req
+    }
+    for (const id of ['fake-tx', 'fake-tx-promise']) {
+      const make = () => withId(id === 'fake-tx' ? id : Promise.resolve(id))
+      await expect(payload.update({ collection: 'events', id: a.id, data: { summary: 'Made up' } as never, overrideAccess: false, user: curatorA as never, req: await make() })).rejects.toMatchObject({ status: 403 })
+      await expect(payload.create({ collection: 'event-dates', data: { event: a.id, starts } as never, overrideAccess: false, user: curatorA as never, req: await make() })).rejects.toMatchObject({ status: 403 })
+    }
+    const done = (await createLocalReq({ user: curatorA as never }, payload)) as PayloadRequest
+    await initTransaction(done)
+    const finished = done.transactionID
+    await commitTransaction(done)
+    done.transactionID = finished
+    done.user = curatorA as never
+    await expect(payload.update({ collection: 'events', id: a.id, data: { summary: 'Finished' } as never, overrideAccess: false, user: curatorA as never, req: done })).rejects.toMatchObject({ status: 403 })
+    expect((await get(a.id)).summary ?? null).toBeNull()
+    expect(await datesOf(a.id)).toBe(0)
+  })
+
+  it('a rule answering a list or object for equals is a clean 403, never a 500', async () => {
+    const a = await mk('Odd equals own', 'a')
+    for (const answer of [{ site: { equals: [] } }, { site: { equals: {} } }, { site: { not_equals: ['a'] } }])
+      await withRule((() => answer) as Access, async () => {
+        await expect(payload.update({ collection: 'events', id: a.id, data: { summary: 'Odd' } as never, ...as(curatorA) }), JSON.stringify(answer)).rejects.toMatchObject({ status: 403 })
+        expect((await rest(curatorA, 'PATCH', `/events/${a.id}`, { summary: 'Odd' })).status, JSON.stringify(answer)).toBe(403)
+      })
+    expect((await get(a.id)).summary ?? null).toBeNull()
   })
 })

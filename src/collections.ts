@@ -86,9 +86,19 @@ const skipSyncOps = new WeakSet<PayloadRequest>()
 const trusted = (req: PayloadRequest) => accessSkipped.has(req) && !req.user
 
 /** Whether the save runs in a transaction, which the after-save check needs to undo a refusal. */
+/**
+ * Whether the save runs in a live database transaction: the request's transaction id names a session the database
+ * adapter holds, and (where the adapter can say) that session is still in a transaction. A made-up id, one already
+ * committed or ended, or an adapter with no sessions to look in is no.
+ */
 const inTransaction = async (req: PayloadRequest) => {
-  const id = req.transactionID
-  return Boolean(id instanceof Promise ? await id : id)
+  const raw = req.transactionID
+  const id = raw instanceof Promise ? await raw : raw
+  if (id === undefined || id === null || id === '' || typeof id === 'boolean') return false
+  const sessions = (req.payload?.db as { sessions?: Record<string, unknown> } | undefined)?.sessions
+  const session = sessions?.[String(id)] as { inTransaction?: () => boolean } | undefined
+  if (!session) return false
+  return typeof session.inTransaction === 'function' ? session.inTransaction() === true : true
 }
 const NO_TRANSACTION = 'This save needs a database transaction for the site’s write rule, and has none, so it wasn’t saved.'
 const noTransaction = (): never => {
@@ -101,15 +111,26 @@ const noTransaction = (): never => {
  * undoes the transaction.
  */
 const refusedAfterSave = new WeakMap<PayloadRequest, string>()
-const refuseSaved = (req: PayloadRequest, message: string): never => {
+/**
+ * Said when the after-save check refuses a save whose transaction had already ended (a site hook's failed nested write
+ * can end it), so the refusal can't undo it. Never "wasn't saved", because it may have been kept.
+ */
+const KEPT = 'This save went outside what you may change after its database transaction had ended, so it couldn’t be undone and may have been kept. Ask an admin to check it.'
+const refuseKept = (req: PayloadRequest): never => {
+  req.payload?.logger?.error?.({ msg: `Events: a save outside the caller's write scope couldn't be undone, because its transaction had ended.` })
+  throw new APIError(KEPT, 500, undefined, true)
+}
+const refuseSaved = async (req: PayloadRequest, message: string): Promise<never> => {
+  if (!(await inTransaction(req))) return refuseKept(req)
   refusedAfterSave.set(req, message)
   return notFound(message)
 }
-const refuseWholeOperation = ({ args, req }: { args: { req?: PayloadRequest }; req?: PayloadRequest }) => {
+const refuseWholeOperation = async ({ args, req }: { args: { req?: PayloadRequest }; req?: PayloadRequest }) => {
   for (const r of [args?.req, req]) {
     const message = r && refusedAfterSave.get(r)
     if (message) {
       refusedAfterSave.delete(r!)
+      if (!(await inTransaction(r!))) refuseKept(r!)
       notFound(message)
     }
   }
@@ -155,6 +176,24 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
       if (w === true) return true
       return w ? { or: [w, published] } : published
     }
+  /**
+   * A site's own `beforeChange` hook runs after the plugin's, and a nested write it makes that fails can end the save's
+   * transaction while the save carries on. These field hooks run after every collection hook, just before the write:
+   * if a query-scoped save has lost its transaction by then, it's refused before anything is written.
+   */
+  const guardEventTransaction = async ({ value, req, originalDoc, data }: { value?: unknown; req: PayloadRequest; originalDoc?: Record<string, unknown>; data?: Record<string, unknown> }) => {
+    if (trusted(req) || (await inTransaction(req))) return value
+    const scope = await writeScope(rule, { req, id: originalDoc?.id, data: { ...originalDoc, ...data } } as never)
+    if (scope && scope !== true) noTransaction()
+    return value
+  }
+  const guardDateTransaction = async ({ value, req }: { value?: unknown; req: PayloadRequest }) => {
+    if (value == null || trusted(req) || (await inTransaction(req))) return value
+    const scope = await writeScope(rule, { req, id: idOf(value) } as never)
+    if (scope && scope !== true) noTransaction()
+    return value
+  }
+
   const readEvents: Access = o.access?.read ?? readable({ _status: { equals: 'published' } })
   const readDates: Access = o.access?.read ?? readable({ 'event._status': { equals: 'published' } } as Where)
 
@@ -165,7 +204,8 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
     versions: { drafts: true },
     access: { read: readEvents, create: write, update: write, delete: write },
     fields: [
-      { name: 'name', type: 'text', required: true },
+      // The last check before the write: field hooks run after every collection `beforeChange` hook, the site's included.
+      { name: 'name', type: 'text', required: true, hooks: { beforeChange: [guardEventTransaction] } },
       { name: 'duplicateCheck', type: 'ui', admin: { components: { Field: '@extantape/payload-plugin-events/client#DuplicateCheck' }, condition: (d: Record<string, unknown>) => !d?.id } },
       { name: 'slug', type: 'text', index: true, admin: { position: 'sidebar', description: 'Made from the name if left empty.' } },
       { name: 'type', type: 'select', required: true, defaultValue: 'other', options: o.types, admin: { position: 'sidebar' } },
@@ -273,7 +313,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
           if (!trusted(req)) {
             const saved = operation === 'update' && previousDoc?.id !== undefined ? { id: doc.id, doc: previousDoc as Record<string, unknown> } : undefined
             const scope = await writeScope(rule, { req, id: doc.id, data: doc } as never)
-            if (!scope || (scope !== true && !(await wouldBeInside(req, o.events, scope, doc as Record<string, unknown>, saved)))) refuseSaved(req, OUTSIDE)
+            if (!scope || (scope !== true && !(await wouldBeInside(req, o.events, scope, doc as Record<string, unknown>, saved)))) await refuseSaved(req, OUTSIDE)
           }
           // "Not a duplicate" holds both ways. The plugin's own mirror write doesn't mirror again.
           const before = new Set((previousDoc?.notDuplicateOf ?? []).map(idOf))
@@ -318,7 +358,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
     admin: { useAsTitle: 'title', group: 'Events', defaultColumns: ['title', 'starts', 'status', ...(o.appearances ? ['appearance', 'dropOff'] : [])] },
     access: { read: readDates, create: write, update: write, delete: write },
     fields: [
-      { name: 'event', type: 'relationship', relationTo: o.events as never, required: true, index: true },
+      { name: 'event', type: 'relationship', relationTo: o.events as never, required: true, index: true, hooks: { beforeChange: [guardDateTransaction] } },
       { name: 'title', type: 'text', admin: { readOnly: true, description: 'Made from the event’s name and the date.' } },
       {
         type: 'row',
@@ -448,7 +488,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
           const eventId = idOf(doc.event)
           if (!trusted(req) && (operation === 'create' || idOf(previousDoc?.event) !== eventId)) {
             const scope = doc.event == null ? null : await writeScope(rule, { req, id: eventId } as never)
-            if (!scope || (scope !== true && !(await insideScope(req, o.events, scope, [eventId])))) refuseSaved(req, 'Event not found.')
+            if (!scope || (scope !== true && !(await insideScope(req, o.events, scope, [eventId])))) await refuseSaved(req, 'Event not found.')
           }
           return doc
         },
