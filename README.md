@@ -84,6 +84,7 @@ A query also covers what is saved. A new or edited event, a duplicate or a resto
 - **A missing site is outside.** A curator creating an event with no site gets a 404, since no site is inside their query. Set the site in the request, or in a `beforeValidate` hook if your site fills it in.
 - **A list or an object** sent for a field that holds one plain value is refused with a 404, instead of reaching the database.
 - **`true` isn't checked against what is saved.** A rule that answers `true` (for an id, say) lets the save through as it is. If such a rule should depend on the new values, it has to read `data` itself; Payload passes it, and Events passes the event as it would be saved.
+- **Stored website values.** Until the next save clears an old invalid `website` value, `payload.findDistinct` can return it and a `where` filter on `website` can match it.
 
 With no `access.write`, only users of your admin collection (`admin.user` in your Payload config, usually `users`) can write. Accounts from any other auth collection, such as site members, are refused.
 
