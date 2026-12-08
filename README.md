@@ -2,7 +2,7 @@
 
 Events for Payload: events and their dates, with repeat rules in each event's own timezone, near-me search, appearances and drop-off, a duplicate check, merge and split, and calendar files.
 
-**Status:** early, 0.x. The core passes 67 tests against a real Payload 3.92 and MongoDB with made-up events. The admin screens (live rule preview, the duplicate check, Arrange dates, organizer suggestions) were tried in a browser on a local copy of a real site with made-up events, with axe finding nothing in them. It isn't in use on any site yet.
+**Status:** early, 0.x. The core passes 75 tests against a real Payload 3.92 and MongoDB with made-up events. The admin screens (live rule preview, the duplicate check, Arrange dates, organizer suggestions) were tried in a browser on a local copy of a real site with made-up events, with axe finding nothing in them. It isn't in use on any site yet.
 
 ## What it does
 
@@ -76,7 +76,7 @@ events({
 
 With no `access.write`, only users of your admin collection (`admin.user` in your Payload config, usually `users`) can write. Accounts from any other auth collection, such as site members, are refused.
 
-"Not a duplicate" is saved on both events, so every event it names must be one the caller may change, through the endpoint, a save or a bulk update. `access.write` is asked about each named event by its id, and only `true`, or a query the event is inside, lets it through. Anything else is a 404, and neither event changes. Server code that skips access and passes no user can link any events. If it passes a user, that user is checked.
+"Not a duplicate" is saved on both events, so every event it names must be one the caller may change, through the endpoint, a save or a bulk update. `access.write` is asked about each named event by its id, and only `true`, or a query the event is inside, lets it through. Anything else is a 404, and neither event changes. Server code that skips access and passes no user can link any events. If it passes a user, that user is checked. Duplicating an event checks every mark it carries, and restoring a version is always checked as the request's user, even from server code.
 
 Two saves of the same event at the same moment: MongoDB keeps one and aborts the other, which is answered 409 with a message to reload and try again.
 

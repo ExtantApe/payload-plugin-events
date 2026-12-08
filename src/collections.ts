@@ -35,8 +35,11 @@ function keepLocked(req: PayloadRequest, fields: string[], data: Record<string, 
   }
 }
 
-/** Set by the events collection's `beforeOperation` hook: whether this create or update skipped access. */
-const ACCESS_SKIPPED = 'eventsAccessSkipped'
+/**
+ * The requests of creates and updates that skipped access, as made by the events collection's `beforeOperation`
+ * hook. Kept here, out of reach of callers: nothing in `req.context` can claim it.
+ */
+const accessSkipped = new WeakSet<PayloadRequest>()
 
 /** Runs `fn` after any earlier call for the same key has finished, within this server process. */
 const queues = new Map<string, Promise<unknown>>()
@@ -133,22 +136,33 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
       beforeOperation: [
         // Payload tells only this hook whether access was skipped. It's recorded on the operation's own request,
         // a copy of the caller's, so the caller's `req.context` is never changed and a value passed in is replaced.
-        ({ args, operation, overrideAccess }) =>
-          operation === 'create' || operation === 'update' ? { ...args, req: childReq(args.req, { [ACCESS_SKIPPED]: overrideAccess === true }) } : args,
+        // Every create and update gets a fresh copy, so a nested call that reuses a request never inherits the mark.
+        // A restore runs its hooks on the caller's own request, which can't be marked safely, so it's never trusted.
+        ({ args, operation, overrideAccess }) => {
+          if (operation === 'restoreVersion') {
+            accessSkipped.delete(args.req)
+            return args
+          }
+          if (operation !== 'create' && operation !== 'update') return args
+          const req = childReq(args.req)
+          if (overrideAccess === true) accessSkipped.add(req)
+          return { ...args, req }
+        },
       ],
       beforeChange: [
-        async ({ data, originalDoc, req }) => {
+        async ({ data, originalDoc, operation, req }) => {
           keepLocked(req, EVENT_LOCKED, data, originalDoc)
           // "Not a duplicate" is written on both events, so each event newly named must be one the caller may
           // change. Checked here, before anything is written, so a refusal leaves both events as they were.
           if (data.notDuplicateOf != null && !Array.isArray(data.notDuplicateOf)) bad('“Not a duplicate of” takes a list of events.')
           if (!internal(req)) {
-            const before = new Set(((originalDoc?.notDuplicateOf ?? []) as unknown[]).map(idOf))
+            // Only an update has marks already there. A duplicate is a create whose originalDoc is the source event.
+            const before = new Set((operation === 'update' ? ((originalDoc?.notDuplicateOf ?? []) as unknown[]) : []).map(idOf))
             const added = [...new Set(((data.notDuplicateOf ?? []) as unknown[]).map(idOf))].filter((x) => !before.has(x) && x !== String(originalDoc?.id))
             // Server code that skipped access and passed no user is trusted, as Payload trusts it. With a user, the
-            // check applies even when access was skipped. Each named event gets the rule's own answer about it;
+            // check applies even when access was skipped, and a restore is always checked. Each named event gets the rule's own answer about it;
             // a refusal, an odd answer or an error is a 404.
-            const trusted = req.context?.[ACCESS_SKIPPED] === true && !req.user
+            const trusted = accessSkipped.has(req) && !req.user
             if (added.length && !trusted)
               for (const other of added) {
                 const scope = await writeScope(rule, { req, id: other } as never)

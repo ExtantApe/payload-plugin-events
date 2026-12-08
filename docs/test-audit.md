@@ -2,6 +2,16 @@
 
 Newest first.
 
+## 2026-12-08: duplicates and restores (K1137, third review)
+
+Suite: 72 tests before, 75 after (`npm test`; all three in `test/guards.test.ts`).
+
+- **Promise.** No path adds a "not a duplicate" mark to an event the caller may not change: saves, bulk updates, duplicates and restores alike, and nothing in `req.context` can switch the check off.
+- **Gaps found.** A duplicate counted the source event's marks as already there and mirrored them unchecked. A restore read the skipped-access record from `req.context`, which a caller could set.
+- **Added (3).** A site A curator duplicating an event marked against a site B event is refused by REST and the Local API, with no new event and no new mark; a duplicate whose marks are all on the curator's own site still works and marks both; a restore with no user, access checked, a rule allowing anonymous site A writes and `context: { eventsAccessSkipped: true }` is a 404, as is the same flag on an ordinary save and a server-side restore with no user.
+- **Failed first.** On `41d59fa`, the duplicate test and the restore test failed; the same-site duplicate passed (it guards the normal flow).
+- **Skipped.** The admin's duplicate and restore buttons (they call the same operations), and a nested call reusing a request (each create or update gets its own copy, so there's nothing shared to test).
+
 ## 2026-12-08: review fixes after the request-context change (K1137)
 
 Suite: 52 tests before, 72 after (`npm test`; the new file is `test/guards.test.ts`, against a real Payload 3.92 and an in-memory MongoDB replica set, with made-up events and users, driven through the Local API and through Payload's own REST handler with signed-in tokens).

@@ -244,6 +244,50 @@ describe('"not a duplicate" asks the rule about each event it names (2026-12-08,
   })
 })
 
+describe('"not a duplicate" through duplicate and restore (2026-12-08, third review)', () => {
+  const total = async () => (await payload.count({ collection: 'events' })).totalDocs
+  // Lets someone not signed in write site A events, so a restore can run without a user and without skipping access.
+  const anonSiteA: Access = (args) => (args.req.user ? siteRule(args) : { site: { in: ['a'] } })
+
+  it('duplicating an event with a mark on another site is refused for a curator of one site, by REST and the Local API', async () => {
+    const a = await mk('Duplicate source A', 'a')
+    const b = await mk('Duplicate mark B', 'b')
+    await payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: [b.id] } as never, ...as(platform) })
+    expect(await notDup(b.id)).toEqual([String(a.id)])
+    const count = await total()
+    expect((await rest(curatorA, 'POST', `/events/${a.id}/duplicate`, {})).status).toBe(404)
+    await expect(payload.duplicate({ collection: 'events', id: a.id, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+    expect(await notDup(b.id)).toEqual([String(a.id)])
+    expect(await total()).toBe(count)
+  })
+
+  it('duplicating an event whose marks are all on the curator’s own site still works, and marks both', async () => {
+    const a = await mk('Duplicate same-site source', 'a')
+    const a2 = await mk('Duplicate same-site mark', 'a')
+    await payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: [a2.id] } as never, ...as(curatorA) })
+    const copy = (await payload.duplicate({ collection: 'events', id: a.id, ...as(curatorA) })) as unknown as EventDoc
+    expect(await notDup(a2.id)).toEqual([String(a.id), String(copy.id)].sort())
+  })
+
+  it('a restore can’t bring back a mark on another site through a context flag, or as server code with no user', async () => {
+    const a = await mk('Restore A', 'a')
+    const b = await mk('Restore B', 'b')
+    await payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: [b.id] } as never, ...as(platform) })
+    await payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: [] } as never, ...as(platform) })
+    const { docs } = await payload.findVersions({ collection: 'events', where: { parent: { equals: a.id } }, sort: '-updatedAt', limit: 0, pagination: false, depth: 0 })
+    const marked = docs.find((v) => ((v.version as EventDoc).notDuplicateOf ?? []).map(String).includes(String(b.id)))!
+    expect(marked).toBeTruthy()
+    await withRule(anonSiteA, async () => {
+      await expect(payload.restoreVersion({ collection: 'events', id: String(marked.id), overrideAccess: false, context: { eventsAccessSkipped: true } })).rejects.toMatchObject({ status: 404 })
+      // The same flag on an ordinary save gives nothing either.
+      await expect(payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: [b.id] } as never, overrideAccess: false, context: { eventsAccessSkipped: true } })).rejects.toMatchObject({ status: 404 })
+    })
+    // Server code restoring with no user is checked too (a restore can't tell Events it skipped access).
+    await expect(payload.restoreVersion({ collection: 'events', id: String(marked.id) })).rejects.toMatchObject({ status: 404 })
+    expect(await notDup(a.id)).toEqual([])
+  })
+})
+
 describe('fields only Events sets are kept from anyone else (2026-12-08)', () => {
   it('a new date sent with plugin-only values is saved as a hand-made date, by REST and by the Local API', async () => {
     const e = await mk('Locked date fields', 'a', { reusable: true })
