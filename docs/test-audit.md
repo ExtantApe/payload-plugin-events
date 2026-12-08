@@ -2,6 +2,17 @@
 
 Newest first.
 
+## 2026-12-08: second security review (K1138)
+
+Suite: 104 tests before, 113 after (`npm test`).
+
+- **Promises.** The plugin's own writes for a person get the same scope checks as that person. A query-scoped save is never written without a transaction to undo it. A nested delete from a site hook asks `protectDate`. Blank values in a rule's answer grant nothing. A save that leaves a polymorphic field alone isn't refused for it. Nothing in `context` skips redoing dates.
+- **Gaps found.** Split, merge and rule-change writes skipped both scope checks because they carried the plugin's mark. Without a transaction the after-save refusal left the save in place. Deletes passed a hook's marked request straight through. `in: [undefined]`, `in: ['']` and `equals: ''` counted. Relationship values compared by their raw shape. `eventsSkipSync` was a context key.
+- **Added (9).** In `test/site-scope.test.ts`: a split with a hook moving the new event to site B, undone whole; a merge with the hook moving the kept event, undone; a curator's rule change with a hook putting the new dates on a site B event, undone with the old dates kept; a nightly top-up still making dates; `disableTransaction` refusing a curator's event edit, event create, date create and date edit with nothing written, while a platform admin and server code save; a nested delete of a protected date from a hook on the plugin's mirror write refused by `protectDate`; a rename and an edit under a `place.value` rule allowed and a move of the value refused; a skip-sync context flag not stopping a rule change from redoing dates. In the new `test/no-transactions.test.ts`, on a single MongoDB server: a curator's create, edit and date create refused before writing, a platform admin's edit and server code's date saved. The query-shape test gained `null`, `undefined`, empty-string and non-list cases.
+- **Failed first.** With `src/` put back to `d0d74fa`, 9 of the new or changed tests failed. The top-up test passed (it guards the trusted path).
+- **Probes.** Both second-review probes (`r2`, `r2-notx`) rerun: split and merge refused with nothing stored on site B, the nested protected delete refused, blank-value shapes refused, and every scoped write on the single server refused with nothing stored.
+- **Skipped.** GraphQL writes of dates, PostgreSQL and SQLite, the admin screens, a real site, and two date creates at once on a one-time event (tracked on its own).
+
 ## 2026-12-08: after the security review (K1138)
 
 Suite: 93 tests before, 104 after (`npm test`).

@@ -6,7 +6,7 @@ import { buildConfig, createLocalReq, getPayload, handleEndpoints, type Access, 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { asWhere } from '../src/access.js'
-import { events, type EventDateDoc, type EventDoc } from '../src/index.js'
+import { events, topUpRecurring, type EventDateDoc, type EventDoc } from '../src/index.js'
 import { wouldBeInside } from '../src/scope.js'
 
 // The same copy of graphql that Payload's schema was built with.
@@ -51,6 +51,9 @@ const tokens = new Map<string, string>()
 let hostSite: string | null = null
 let hostEvent: string | null = null
 let hostNested: { id: string; site: string } | null = null
+/** An event `afterChange` hook that runs `run` with its own request when the event `target` is saved, and keeps the outcome. */
+let hostOnEvent: { target: string; run: (req: PayloadRequest) => Promise<unknown> } | null = null
+const hostOutcomes: { ok: boolean; status?: number }[] = []
 const hosting = async (set: () => void, body: () => Promise<void>) => {
   set()
   try {
@@ -58,6 +61,7 @@ const hosting = async (set: () => void, body: () => Promise<void>) => {
   } finally {
     hostSite = hostEvent = null
     hostNested = null
+    hostOnEvent = null
   }
 }
 
@@ -71,7 +75,25 @@ const addSite = (): ((c: Config) => Config) => (c) => ({
           ...col.fields,
           { name: 'site', type: 'text', index: true, hooks: { beforeChange: [({ value }) => hostSite ?? value] } },
           { name: 'regions', type: 'text', hasMany: true },
+          { name: 'place', type: 'relationship', relationTo: ['users'] },
         ],
+        hooks: {
+          ...col.hooks,
+          afterChange: [
+            ...(col.hooks?.afterChange ?? []),
+            async ({ doc, req }) => {
+              const h = hostOnEvent
+              if (!h || String(doc.id) !== h.target) return
+              hostOnEvent = null
+              try {
+                await h.run(req)
+                hostOutcomes.push({ ok: true })
+              } catch (e) {
+                hostOutcomes.push({ ok: false, status: (e as { status?: number }).status })
+              }
+            },
+          ],
+        },
       } as CollectionConfig
     if (col.slug === 'event-dates')
       return {
@@ -106,7 +128,16 @@ beforeAll(async () => {
       typescript: { autoGenerate: false },
       db: mongooseAdapter({ url: mongo.getUri('events-site-scope'), ensureIndexes: true }),
       collections: [{ slug: 'users', auth: true, fields: [{ name: 'role', type: 'text' }, { name: 'sites', type: 'text', hasMany: true }] }],
-      plugins: [events({ media: false, copyToDates: ['site'], defaultTimezone: 'America/Phoenix', access: { write: (args) => rule(args) } }), addSite()],
+      plugins: [
+        events({
+          media: false,
+          copyToDates: ['site'],
+          defaultTimezone: 'America/Phoenix',
+          access: { write: (args) => rule(args) },
+          protectDate: ({ date }) => (String(date.notes ?? '').includes('booked') ? 'Booked.' : null),
+        }),
+        addSite(),
+      ],
     }),
   })
   const mkUser = async (email: string, data: Record<string, unknown>) => {
@@ -530,7 +561,7 @@ describe('a query that limits nothing is a no (2026-12-08, review)', () => {
   })
 
   it('empty and degenerate shapes are not queries', () => {
-    for (const w of [{}, { or: [] }, { and: [] }, { site: {} }, { or: [{}] }, { and: [{ site: { in: ['a'] } }, {}] }, { site: { equals: undefined } }, { site: { made_up: 'a' } }, { site: 'a' }])
+    for (const w of [{}, { or: [] }, { and: [] }, { site: {} }, { site: { in: [undefined] } }, { site: { in: [''] } }, { site: { in: [null] } }, { site: { in: ['a', ''] } }, { site: { equals: '' } }, { site: { equals: null } }, { site: { in: 'a' } }, { site: { not_in: [undefined] } }, { or: [{}] }, { and: [{ site: { in: ['a'] } }, {}] }, { site: { equals: undefined } }, { site: { made_up: 'a' } }, { site: 'a' }])
       expect(asWhere(w), JSON.stringify(w)).toBeNull()
     for (const w of [{ site: { in: [] } }, { or: [{ site: { equals: 'a' } }] }, { and: [{ site: { in: ['a'] } }, { name: { exists: true } }] }]) expect(asWhere(w), JSON.stringify(w)).toEqual(w)
   })
@@ -553,5 +584,114 @@ describe('values a field can’t hold, and lists (2026-12-08, review)', () => {
     })
     expect(await named('Regions both')).toBe(0)
     expect((await get(a.id)).regions).toEqual(['north'])
+  })
+})
+
+describe('plugin writes for a user, transactions, nested deletes, values and skip-sync (2026-12-08, second review)', () => {
+  const weekly = () => ({ every: 1, unit: 'week', weekdays: ['TH'], time: '19:00', durationMinutes: 120, ends: 'never', timezone: 'America/Phoenix', from: new Date().toISOString().slice(0, 10) })
+  const dateIds = async (id: unknown) => (await payload.find({ collection: 'event-dates', where: { event: { equals: id } }, limit: 0, pagination: false, depth: 0 })).docs.map((d) => String(d.id)).sort()
+
+  it('a split for a curator is checked: a hook that moves the new event to site B undoes the whole split', async () => {
+    const e = await mk('Split own', 'a', { reusable: true })
+    await mkDate(e, 1)
+    const d2 = await mkDate(e, 2)
+    await hosting(
+      () => (hostSite = 'b'),
+      async () => {
+        expect((await rest(curatorA, 'POST', `/events/${e.id}/arrange`, { buckets: [{ name: 'Split new', dates: [String(d2.id)] }], apply: true })).status).toBe(404)
+      },
+    )
+    expect(await named('Split new')).toBe(0)
+    expect(await date(d2.id)).toMatchObject({ event: e.id, site: 'a' })
+    expect(await datesOf(e.id)).toBe(2)
+  })
+
+  it('a merge for a curator is checked: a hook that moves the kept event to site B undoes the merge', async () => {
+    const into = await mk('Merge own into', 'a')
+    const from = await mk('Merge own from', 'a', { reusable: true })
+    const d = await mkDate(from, 3)
+    await hosting(
+      () => (hostSite = 'b'),
+      async () => {
+        expect((await rest(curatorA, 'POST', '/events/merge', { into: String(into.id), from: [String(from.id)], apply: true })).status).toBe(404)
+      },
+    )
+    expect(await get(into.id)).toMatchObject({ site: 'a' })
+    expect((await get(from.id)).name).toBe('Merge own from')
+    expect(await date(d.id)).toMatchObject({ event: from.id })
+  })
+
+  it('a curator’s rule change is checked: a hook that puts the new dates on a site B event undoes it', async () => {
+    const r = await mk('Rule own', 'a', { recurring: true, rule: weekly() })
+    const b = await mk('Rule target B', 'b', { reusable: true })
+    const before = await dateIds(r.id)
+    await hosting(
+      () => (hostEvent = String(b.id)),
+      async () => {
+        expect((await rest(curatorA, 'PATCH', `/events/${r.id}`, { rule: { ...weekly(), time: '18:00' } })).status).toBe(404)
+      },
+    )
+    expect(await datesOf(b.id)).toBe(0)
+    expect(await dateIds(r.id)).toEqual(before)
+    expect((await get(r.id)).rule?.time).toBe('19:00')
+  })
+
+  it('a nightly top-up, with no user, still makes dates', async () => {
+    const r = await mk('Top-up own', 'a', { recurring: true, rule: weekly() })
+    const first = (await dateIds(r.id))[0]!
+    await payload.delete({ collection: 'event-dates', id: first })
+    expect((await topUpRecurring(payload)).created).toBeGreaterThan(0)
+  })
+
+  it('without a transaction, a scoped save is refused before anything is written; true and server code still save', async () => {
+    const a = await mk('No transaction own', 'a', { reusable: true })
+    const noTx = { disableTransaction: true, ...as(curatorA) }
+    await expect(payload.update({ collection: 'events', id: a.id, data: { summary: 'No tx' } as never, ...noTx })).rejects.toMatchObject({ status: 403 })
+    await expect(payload.create({ collection: 'events', data: { name: 'No transaction new', site: 'a' } as never, ...noTx })).rejects.toMatchObject({ status: 403 })
+    await expect(payload.create({ collection: 'event-dates', data: { event: a.id, starts } as never, ...noTx })).rejects.toMatchObject({ status: 403 })
+    const d = await mkDate(a, 5)
+    await expect(payload.update({ collection: 'event-dates', id: d.id, data: { notes: 'No tx' } as never, ...noTx })).rejects.toMatchObject({ status: 403 })
+    expect((await get(a.id)).summary ?? null).toBeNull()
+    expect(await named('No transaction new')).toBe(0)
+    expect(await datesOf(a.id)).toBe(1)
+    expect((await date(d.id)).notes ?? null).toBeNull()
+    await payload.update({ collection: 'events', id: a.id, data: { summary: 'Platform' } as never, disableTransaction: true, ...as(platform) })
+    await payload.update({ collection: 'events', id: a.id, data: { notes: 'x', summary: 'Server' } as never, disableTransaction: true })
+    expect((await get(a.id)).summary).toBe('Server')
+  })
+
+  it('a nested delete from a hook during the plugin’s own write still asks protectDate', async () => {
+    const holder = await mk('Nested delete holder', 'a', { reusable: true })
+    const booked = (await payload.create({ collection: 'event-dates', data: { event: holder.id, starts, notes: 'booked' } as never })) as unknown as EventDateDoc
+    const x = await mk('Nested delete x', 'a')
+    const y = await mk('Nested delete y', 'a')
+    hostOutcomes.length = 0
+    await hosting(
+      () => (hostOnEvent = { target: String(y.id), run: (req) => payload.delete({ collection: 'event-dates', id: booked.id, overrideAccess: false, user: req.user, req }) }),
+      async () => {
+        expect((await rest(curatorA, 'PATCH', `/events/${x.id}`, { notDuplicateOf: [y.id] })).status).toBe(200)
+      },
+    )
+    expect(hostOutcomes).toEqual([{ ok: false, status: 400 }])
+    expect((await date(booked.id)).id).toBe(booked.id)
+  })
+
+  it('a rule on a polymorphic value lets a rename through and refuses a move of that value', async () => {
+    const own = (await payload.create({ collection: 'events', data: { name: 'Place own', site: 'a', place: { relationTo: 'users', value: curatorA.id }, _status: 'published' } as never, draft: false })) as unknown as EventDoc
+    await withRule((() => ({ 'place.value': { in: [curatorA.id] } })) as Access, async () => {
+      expect((await rest(curatorA, 'PATCH', `/events/${own.id}`, { name: 'Place renamed' })).status).toBe(200)
+      await payload.update({ collection: 'events', id: own.id, data: { summary: 'Local edit' } as never, ...as(curatorA) })
+      expect((await rest(curatorA, 'PATCH', `/events/${own.id}`, { place: { relationTo: 'users', value: platform.id } })).status).toBe(404)
+    })
+    expect(await get(own.id)).toMatchObject({ name: 'Place renamed', summary: 'Local edit' })
+  })
+
+  it('a skip-sync flag in the caller’s context does nothing: a rule change still redoes the dates', async () => {
+    const r = await mk('Skip own', 'a', { recurring: true, rule: weekly() })
+    const before = await dateIds(r.id)
+    await payload.update({ collection: 'events', id: r.id, data: { rule: { ...weekly(), weekdays: ['MO'] } } as never, context: { eventsSkipSync: true }, ...as(curatorA) })
+    const after = (await payload.find({ collection: 'event-dates', where: { event: { equals: r.id } }, limit: 0, pagination: false, depth: 0 })).docs as unknown as EventDateDoc[]
+    expect(after.map((d) => String(d.id)).sort()).not.toEqual(before)
+    expect(after.every((d) => new Date(d.starts).getUTCDay() === 2)).toBe(true) // Monday 19:00 Phoenix = Tuesday 02:00 UTC
   })
 })

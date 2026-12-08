@@ -156,7 +156,7 @@ export async function arrangeDates(req: PayloadRequest, input: { event: string; 
           data: { ...copied, name: b.name?.trim() || event.name, reusable: b.dates.length > 1, recurring: false, _status: event._status ?? 'published' } as never,
           overrideAccess: false,
           user: req.user,
-          req: pluginReq(r, { eventsSkipSync: true }),
+          req: pluginReq(r, { skipSync: true }),
         })
         for (const id of b.dates)
           await req.payload.update({ collection: o.dates as never, id, data: { event: created.id, source: 'manual', edited: false, slot: null, generatedBy: null } as never, overrideAccess: false, user: req.user, req: r })
@@ -164,7 +164,7 @@ export async function arrangeDates(req: PayloadRequest, input: { event: string; 
       // What's left: a single date makes a one-time event again; all-individual also ends the rule.
       const keep: Record<string, unknown> = {}
       if (input.allIndividual) Object.assign(keep, { recurring: false, reusable: remaining > 1 })
-      if (Object.keys(keep).length) await req.payload.update({ collection: o.events as never, id: input.event, data: keep as never, overrideAccess: false, user: req.user, req: pluginReq(r, { eventsSkipSync: true }) })
+      if (Object.keys(keep).length) await req.payload.update({ collection: o.events as never, id: input.event, data: keep as never, overrideAccess: false, user: req.user, req: pluginReq(r, { skipSync: true }) })
     }),
   )
   await o.onEvent?.({ type: 'arranged', req, event: input.event, summary: plan.summary })
@@ -196,11 +196,11 @@ export async function mergeEvents(req: PayloadRequest, input: { into: string; fr
   await withTransaction(req, () =>
     asPlugin(req, async (r) => {
       // Reusable first, so a one-time event can take the dates.
-      await req.payload.update({ collection: o.events as never, id: into.id, data: { reusable: true } as never, overrideAccess: false, user: req.user, req: pluginReq(r, { eventsSkipSync: true }) })
+      await req.payload.update({ collection: o.events as never, id: into.id, data: { reusable: true } as never, overrideAccess: false, user: req.user, req: pluginReq(r, { skipSync: true }) })
       for (const d of moving) await req.payload.update({ collection: o.dates as never, id: d.id, data: { event: into.id, source: 'manual', edited: false, slot: null, generatedBy: null } as never, overrideAccess: false, user: req.user, req: r })
       const former = new Set([...(into.formerSlugs ?? []), ...sources.flatMap((s) => [s.slug, ...(s.formerSlugs ?? [])])].filter(Boolean))
       for (const s of sources) await req.payload.delete({ collection: o.events as never, id: s.id, overrideAccess: false, user: req.user, req: r })
-      await req.payload.update({ collection: o.events as never, id: into.id, data: { formerSlugs: [...former] } as never, overrideAccess: false, user: req.user, req: pluginReq(r, { eventsSkipSync: true }) })
+      await req.payload.update({ collection: o.events as never, id: into.id, data: { formerSlugs: [...former] } as never, overrideAccess: false, user: req.user, req: pluginReq(r, { skipSync: true }) })
     }),
   )
   await o.onEvent?.({ type: 'merged', req, into: String(into.id), from, summary })

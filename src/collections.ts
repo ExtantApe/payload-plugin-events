@@ -4,7 +4,7 @@ import { adminUsersOnly, insideScope, isWriteConflict, strictWrite, writeScope }
 import { timezoneField, venueFields, ruleFields } from './fields.js'
 import { describeRule, nextOccurrences, ruleFingerprint, ruleProblems } from './rules.js'
 import { asPlugin, dayOf, eventsOptions, idOf, protection, ruleOf, syncDates } from './sync.js'
-import { childReq, isPluginReq, pluginReq } from './request.js'
+import { childReq, isNoSyncReq, isPluginReq, pluginReq } from './request.js'
 import { wouldBeInside } from './scope.js'
 import type { EventDateDoc, EventDoc, ResolvedEventsOptions, Venue } from './types.js'
 
@@ -63,17 +63,37 @@ const recordSkippedAccess = ({ args, operation, overrideAccess }: { args: { req:
     return args
   }
   const own = isPluginReq(args.req)
+  const noSync = isNoSyncReq(args.req)
   const writes = operation === 'create' || operation === 'update'
-  // The plugin's own marked request never reaches a hook, a read's included: hooks get a copy, marked only for writes.
-  if (!writes && !own) return args
+  // A marked request never reaches a hook, a read's or a delete's included: hooks get a copy, marked only when the
+  // plugin itself made the request for this write. A hook's own copy, reused for a nested call, gets a fresh unmarked one.
+  const marked = own || noSync || pluginOps.has(args.req) || skipSyncOps.has(args.req)
+  if (!writes && !marked) return args
   const req = childReq(args.req)
   if (own && (writes || operation === 'delete')) pluginOps.add(req)
+  if (noSync && writes) skipSyncOps.add(req)
   if (writes && overrideAccess === true) accessSkipped.add(req)
   return { ...args, req }
 }
 
-/** Server code that skipped access and passed no user is trusted, as Payload trusts it. So are the plugin's own writes. */
-const trusted = (req: PayloadRequest) => internal(req) || (accessSkipped.has(req) && !req.user)
+/** Saves that don't redo a recurring event's dates, as marked by `beforeOperation` from a request the plugin made. */
+const skipSyncOps = new WeakSet<PayloadRequest>()
+
+/**
+ * Server code that skipped access and passed no user is trusted, as Payload trusts it. The plugin's own writes made
+ * for a user are not: the scope checks apply to them as to that user (2026-12-08).
+ */
+const trusted = (req: PayloadRequest) => accessSkipped.has(req) && !req.user
+
+/** Whether the save runs in a transaction, which the after-save check needs to undo a refusal. */
+const inTransaction = async (req: PayloadRequest) => {
+  const id = req.transactionID
+  return Boolean(id instanceof Promise ? await id : id)
+}
+const NO_TRANSACTION = 'This save needs a database transaction for the site’s write rule, and has none, so it wasn’t saved.'
+const noTransaction = (): never => {
+  throw new APIError(NO_TRANSACTION, 403, undefined, true)
+}
 
 /**
  * A save refused after it was written, by the after-save check. A bulk update reports one document's error and still
@@ -237,6 +257,9 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
             const saved = operation === 'update' && originalDoc?.id !== undefined ? { id: originalDoc.id, doc: originalDoc as Record<string, unknown> } : undefined
             const result = saved ? { ...saved.doc, ...data } : data
             const scope = await writeScope(rule, { req, id: saved?.id, data: result } as never)
+            // A query is checked again after the save, which can only undo a refusal inside a transaction. Without one
+            // (a database with no transactions, or `disableTransaction`), the save is refused before anything is written.
+            if (scope && scope !== true && !(await inTransaction(req))) noTransaction()
             if (!scope || (scope !== true && !(await wouldBeInside(req, o.events, scope, result, saved)))) notFound(OUTSIDE)
           }
           return data
@@ -262,9 +285,9 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
                 const theirs = (e?.notDuplicateOf ?? []).map(idOf)
                 // Checked in beforeChange against the caller's own scope; this write is the plugin's.
                 if (e && !theirs.includes(String(doc.id)))
-                  await req.payload.update({ collection: o.events as never, id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] } as never, overrideAccess: true, req: pluginReq(req, { eventsSkipSync: true }) })
+                  await req.payload.update({ collection: o.events as never, id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] } as never, overrideAccess: true, req: pluginReq(req, { skipSync: true }) })
               })
-          if (req.context?.eventsSkipSync) return doc
+          if (skipSyncOps.has(req)) return doc
           const changed = doc.ruleFingerprint !== previousDoc?.ruleFingerprint || doc.recurring !== previousDoc?.recurring || doc._status !== previousDoc?._status
           if (changed && (doc.recurring || previousDoc?.recurring)) await syncDates(req.payload, doc as EventDoc, { req })
           return doc
@@ -363,9 +386,11 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
           // join an event the caller may change. Asked before the event is looked up, so a missing event and one
           // outside the scope give the same 404.
           const joining = operation === 'create' || idOf(originalDoc?.event) !== eventId
-          if (joining && merged.event != null && !trusted(req)) {
+          if (merged.event != null && !trusted(req) && (joining || !(await inTransaction(req)))) {
             const scope = await writeScope(rule, { req, id: eventId } as never)
-            if (!scope || (scope !== true && !(await insideScope(req, o.events, scope, [eventId])))) notFound()
+            // As for events: the after-save check needs a transaction to undo a refusal, so without one a query refuses.
+            if (scope && scope !== true && !(await inTransaction(req))) noTransaction()
+            if (joining && (!scope || (scope !== true && !(await insideScope(req, o.events, scope, [eventId]))))) notFound()
           }
           const event = (await req.payload.findByID({ collection: o.events as never, id: eventId, depth: 0, overrideAccess: true, draft: true, disableErrors: true, req })) as EventDoc | null
           if (!event) bad('Choose the event this date belongs to.')

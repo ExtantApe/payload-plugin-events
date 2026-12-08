@@ -64,12 +64,19 @@ const isPlain = (v: unknown): v is Record<string, unknown> => {
   return proto === Object.prototype || proto === null
 }
 
-/** A relationship may be an id or a loaded document; both compare by id. Everything else compares as text. */
+/**
+ * A relationship may be an id, a database id object or a loaded document; all compare by id, and a polymorphic one by
+ * its collection and id. Everything else compares as text.
+ */
 const key = (v: unknown): string | null => {
   if (v === undefined || v === null) return null
-  if (typeof v === 'object' && !Array.isArray(v) && 'id' in v) return key((v as { id: unknown }).id)
-  if (typeof v === 'object') return JSON.stringify(v)
-  return String(v)
+  if (typeof v !== 'object') return String(v)
+  const o = v as Record<string, unknown> & { toHexString?: () => string }
+  if (typeof o.toHexString === 'function') return o.toHexString()
+  if (Array.isArray(v)) return JSON.stringify(v.map(key))
+  if ('relationTo' in o && 'value' in o) return `${String(o.relationTo)}:${key(o.value)}`
+  if ('id' in o) return key(o.id)
+  return JSON.stringify(Object.keys(o).sort().map((k) => [k, key(o[k])]))
 }
 const keys = (v: unknown): (string | null)[] => (Array.isArray(v) ? v.map(key) : [key(v)])
 const sameValue = (a: unknown, b: unknown) => JSON.stringify(keys(a)) === JSON.stringify(keys(b))

@@ -20,14 +20,23 @@ const plainObject = (v: unknown): v is Record<string, unknown> => {
 /**
  * Whether every part of a query limits something. Payload and MongoDB read an empty query, an empty `and` or `or`, and
  * an empty condition on a field as matching everything, so none of them counts (2026-12-08). Each field's condition
- * must use Payload's own operators, with a value.
+ * must use Payload's own operators, with a value. `equals`, `in` and `all` must name real values: MongoDB reads
+ * `undefined` as `null`, and `null` or an empty string would grant every event with no site.
  */
+const blank = (v: unknown) => v === undefined || v === null || v === ''
+const usable = (op: string, value: unknown) => {
+  if (value === undefined) return false
+  if (op === 'equals') return !blank(value)
+  if (op === 'in' || op === 'all') return Array.isArray(value) && !value.some(blank)
+  if (op === 'not_in') return Array.isArray(value) && !value.some((x) => x === undefined)
+  return true
+}
 function limits(w: unknown, depth: number): boolean {
   if (depth > 20 || !plainObject(w) || !Object.keys(w).length) return false
   return Object.entries(w).every(([k, v]) =>
     k === 'and' || k === 'or'
       ? Array.isArray(v) && v.length > 0 && v.every((part) => limits(part, depth + 1))
-      : plainObject(v) && Object.keys(v).length > 0 && Object.entries(v).every(([op, value]) => OPERATORS.has(op) && value !== undefined),
+      : plainObject(v) && Object.keys(v).length > 0 && Object.entries(v).every(([op, value]) => OPERATORS.has(op) && usable(op, value)),
   )
 }
 
