@@ -2,6 +2,15 @@
 
 Newest first.
 
+## 2026-12-08: the plugin's own writes on their own request (K892)
+
+Suite: 48 tests before, 52 after (`npm test`).
+
+- **Promise.** Dates the rule makes, moves or removes are never marked edited and never ask `protectDate`; changing the rule redoes future dates; the caller's `req.context` is left as it was.
+- **Gap found.** `asPlugin` set `eventsInternal` on the caller's request and put it back in `finally`, and the "not a duplicate" saves passed `context: { eventsSkipSync: true }` with the caller's request, which Payload leaves set on it. Nothing tested two events sharing a request.
+- **Added.** `test/child-req.test.ts`. Two unit tests of `asPlugin` (a held call keeps its mark while a sibling runs; the caller's user, transaction and context object are kept). Two tests against an in-memory MongoDB with transactions off: a bulk update of two recurring events on one request, with each event's first date delete held at a gate so the first finishes while the second is held, checks that every delete ran as the plugin's, both events got new dates, and the caller never saw the mark; and a rule change saved with "not a duplicate" still redoes the dates. All four fail on the code before this change; with the visibility checks removed, the bulk test still fails there (the held event's later deletes ran unmarked).
+- **Skipped.** The admin's bulk update (the test drives the same operation through the local API), PostgreSQL and SQLite, Arrange dates and merge running beside other writes (they now use the same helper, and the existing tests cover what they do), and parallel writes inside one MongoDB transaction, which MongoDB refuses.
+
 ## 2026-11-26: sweep after the transaction fix
 
 Suite: 38 tests before, 48 after (`npm test`, real Payload 3.92 and in-memory MongoDB for four files, a made-up Payload for `test/transactions.test.ts`; made-up events and users, no site).

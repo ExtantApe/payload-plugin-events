@@ -10,6 +10,7 @@ Events for Payload: events and their dates, with repeat rules in each event's ow
 - **Repeat rules.** You build them from plain choices: every n days, weeks, months or years; which weekdays; a day of the month or the nth weekday; a start time in 15-minute steps; ending never, on a date, or after a number of times. They're worked out in the event's timezone, so a 7 pm meeting stays at 7 pm across daylight saving.
   - Recurring events get dates for the next 12 months. Run `topUpRecurring` nightly to keep that topped up.
   - Changing the rule redoes only future dates that nobody edited. Past, hand-made, edited and protected dates are never touched.
+  - The dates Events makes, moves or removes itself are written on a request of its own: a copy of yours with the same user, locale and transaction, and its own `context`. Your `req.context` is never changed, and events saved together in a bulk update each redo their own dates.
 - **Appearances** (optional): a date can say "we'll be there", and only those dates take drop-offs. New dates of reusable and recurring events start ticked unless the event says otherwise.
 - **Locations.** Your `geocode` function turns a venue into a map point. `nearbyDates` and `dropOffDates` search by distance, and drop-off defaults to 150 miles and 2 weeks to 4 months ahead.
 - **Duplicates.** `findSimilar` matches a similar name, the same organizer or website, or the same venue within a day, and returns the question to ask. "Not a duplicate" is remembered.
