@@ -20,6 +20,15 @@ const siteRule: Access = ({ req }) => {
   return false
 }
 const PASSWORD = 'correct-horse-battery'
+let rule: Access = siteRule
+const withRule = async (r: Access, body: () => Promise<void>) => {
+  rule = r
+  try {
+    await body()
+  } finally {
+    rule = siteRule
+  }
+}
 let protectAnswer: () => unknown = () => null
 let payload: Payload
 let mongo: MongoMemoryReplSet
@@ -47,7 +56,7 @@ beforeAll(async () => {
           media: false,
           copyToDates: ['site'],
           defaultTimezone: 'America/Phoenix',
-          access: { write: (args) => siteRule(args) },
+          access: { write: (args) => rule(args) },
           protectDate: () => protectAnswer() as never,
         }),
         addSite(),
@@ -160,6 +169,78 @@ describe('"not a duplicate" names only events the caller may change (2026-12-08)
     const b = await mk('Server code B', 'b')
     await payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: [b.id] } as never })
     expect(await notDup(b.id)).toEqual([String(a.id)])
+  })
+})
+
+describe('"not a duplicate" asks the rule about each event it names (2026-12-08, second review)', () => {
+  // A rule that answers per event when given an id (true only for the curator's own sites), and a site query without.
+  const perEvent: Access = async ({ req, id }) => {
+    const u = req.user as unknown as Who | null
+    if (u?.role !== 'curator') return siteRule({ req } as never)
+    if (id === undefined) return { site: { in: u.sites ?? [] } }
+    const e = (await req.payload.findByID({ collection: 'events', id: id as string, depth: 0, overrideAccess: true, disableErrors: true, req })) as EventDoc | null
+    return Boolean(e && (u.sites ?? []).includes(String(e.site)))
+  }
+
+  it('a rule that answers per event: a site A curator still can’t name a site B event, by REST or the Local API', async () => {
+    const a = await mk('Per-event A', 'a')
+    const a2 = await mk('Per-event A two', 'a')
+    const b = await mk('Per-event B', 'b')
+    await withRule(perEvent, async () => {
+      expect((await rest(curatorA, 'PATCH', `/events/${a.id}`, { notDuplicateOf: [b.id] })).status).toBe(404)
+      await expect(payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: [b.id] } as never, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+      await payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: [a2.id] } as never, ...as(curatorA) })
+    })
+    expect(await notDup(b.id)).toEqual([])
+    expect(await notDup(a.id)).toEqual([String(a2.id)])
+    expect(await notDup(a2.id)).toEqual([String(a.id)])
+  })
+
+  it('a rule that throws after its first answer refuses the save, and nothing is written', async () => {
+    const a = await mk('Throwing rule A', 'a')
+    const b = await mk('Throwing rule B', 'b')
+    let calls = 0
+    const flaky: Access = ({ req }) => {
+      if (calls++ === 0) return siteRule({ req } as never)
+      throw new Error('directory down')
+    }
+    await withRule(flaky, async () => {
+      expect((await rest(curatorA, 'PATCH', `/events/${a.id}`, { notDuplicateOf: [b.id] })).status).toBe(404)
+      calls = 0
+      await expect(payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: [b.id] } as never, ...as(curatorA) })).rejects.toMatchObject({ status: 404 })
+    })
+    expect(await notDup(a.id)).toEqual([])
+    expect(await notDup(b.id)).toEqual([])
+  })
+
+  it('skipping access with a user passed still checks that user; with no user, it links', async () => {
+    const a = await mk('Override A', 'a')
+    const a2 = await mk('Override A two', 'a')
+    const b = await mk('Override B', 'b')
+    await expect(payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: [b.id] } as never, overrideAccess: true, user: curatorA as never })).rejects.toMatchObject({ status: 404 })
+    expect(await notDup(b.id)).toEqual([])
+    await payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: [a2.id] } as never, overrideAccess: true, user: curatorA as never })
+    expect(await notDup(a2.id)).toEqual([String(a.id)])
+    await payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: [a2.id, b.id] } as never, overrideAccess: true })
+    expect(await notDup(b.id)).toEqual([String(a.id)])
+  })
+
+  it('a single id where a list belongs is a 400, and nothing is written', async () => {
+    const a = await mk('Not a list A', 'a')
+    const a2 = await mk('Not a list A two', 'a')
+    expect((await rest(platform, 'PATCH', `/events/${a.id}`, { notDuplicateOf: String(a2.id) })).status).toBe(400)
+    await expect(payload.update({ collection: 'events', id: a.id, data: { notDuplicateOf: String(a2.id) } as never, ...as(platform) })).rejects.toMatchObject({ status: 400 })
+    expect(await notDup(a.id)).toEqual([])
+    expect(await notDup(a2.id)).toEqual([])
+  })
+
+  it('a bulk update naming one event from two leaves that event listing both', async () => {
+    const a1 = await mk('Bulk mirror one', 'a')
+    const a2 = await mk('Bulk mirror two', 'a')
+    const c = await mk('Bulk mirror target', 'a')
+    const res = await payload.update({ collection: 'events', where: { id: { in: [a1.id, a2.id] } }, data: { notDuplicateOf: [c.id] } as never, ...as(platform) })
+    expect(res.errors).toEqual([])
+    expect(await notDup(c.id)).toEqual([String(a1.id), String(a2.id)].sort())
   })
 })
 

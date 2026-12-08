@@ -76,7 +76,7 @@ events({
 
 With no `access.write`, only users of your admin collection (`admin.user` in your Payload config, usually `users`) can write. Accounts from any other auth collection, such as site members, are refused.
 
-"Not a duplicate" is saved on both events, so every event it names must be one the caller may change, through the endpoint, a save or a bulk update. One outside the caller's scope is a 404, and neither event changes.
+"Not a duplicate" is saved on both events, so every event it names must be one the caller may change, through the endpoint, a save or a bulk update. `access.write` is asked about each named event by its id, and only `true`, or a query the event is inside, lets it through. Anything else is a 404, and neither event changes. Server code that skips access and passes no user can link any events. If it passes a user, that user is checked.
 
 Two saves of the same event at the same moment: MongoDB keeps one and aborts the other, which is answered 409 with a message to reload and try again.
 

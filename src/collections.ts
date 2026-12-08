@@ -35,6 +35,22 @@ function keepLocked(req: PayloadRequest, fields: string[], data: Record<string, 
   }
 }
 
+/** Set by the events collection's `beforeOperation` hook: whether this create or update skipped access. */
+const ACCESS_SKIPPED = 'eventsAccessSkipped'
+
+/** Runs `fn` after any earlier call for the same key has finished, within this server process. */
+const queues = new Map<string, Promise<unknown>>()
+async function oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = queues.get(key) ?? Promise.resolve()
+  const run = prev.catch(() => undefined).then(fn)
+  queues.set(key, run)
+  try {
+    return await run
+  } finally {
+    if (queues.get(key) === run) queues.delete(key)
+  }
+}
+
 /** Two saves at the same moment: the one MongoDB aborts gets a 409 to retry, never a 500. */
 const conflictAnswer = ({ error }: { error: unknown }) =>
   isWriteConflict(error) ? { status: 409, response: { errors: [{ message: 'Someone else saved this at the same moment. Reload to see where it stands, then try again.' }] } } : undefined
@@ -114,20 +130,30 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
       { name: 'formerSlugs', type: 'text', hasMany: true, admin: { readOnly: true, position: 'sidebar', description: 'Old addresses that lead here after a merge.' } },
     ],
     hooks: {
+      beforeOperation: [
+        // Payload tells only this hook whether access was skipped. It's recorded on the operation's own request,
+        // a copy of the caller's, so the caller's `req.context` is never changed and a value passed in is replaced.
+        ({ args, operation, overrideAccess }) =>
+          operation === 'create' || operation === 'update' ? { ...args, req: childReq(args.req, { [ACCESS_SKIPPED]: overrideAccess === true }) } : args,
+      ],
       beforeChange: [
-        async ({ data, originalDoc, operation, req }) => {
+        async ({ data, originalDoc, req }) => {
           keepLocked(req, EVENT_LOCKED, data, originalDoc)
           // "Not a duplicate" is written on both events, so each event newly named must be one the caller may
           // change. Checked here, before anything is written, so a refusal leaves both events as they were.
+          if (data.notDuplicateOf != null && !Array.isArray(data.notDuplicateOf)) bad('“Not a duplicate of” takes a list of events.')
           if (!internal(req)) {
             const before = new Set(((originalDoc?.notDuplicateOf ?? []) as unknown[]).map(idOf))
-            const added = ((data.notDuplicateOf ?? []) as unknown[]).map(idOf).filter((x) => !before.has(x) && x !== String(originalDoc?.id))
-            if (added.length) {
-              // The same answer the collection's access got. No answer at all means the caller skipped access
-              // (`overrideAccess`, server code), as Payload allows.
-              const scope = await writeScope(rule, { req, data, ...(operation === 'update' && originalDoc?.id !== undefined ? { id: originalDoc.id } : {}) } as never)
-              if (scope && scope !== true && !(await insideScope(req, o.events, scope, added))) throw new APIError('Event not found.', 404, undefined, true)
-            }
+            const added = [...new Set(((data.notDuplicateOf ?? []) as unknown[]).map(idOf))].filter((x) => !before.has(x) && x !== String(originalDoc?.id))
+            // Server code that skipped access and passed no user is trusted, as Payload trusts it. With a user, the
+            // check applies even when access was skipped. Each named event gets the rule's own answer about it;
+            // a refusal, an odd answer or an error is a 404.
+            const trusted = req.context?.[ACCESS_SKIPPED] === true && !req.user
+            if (added.length && !trusted)
+              for (const other of added) {
+                const scope = await writeScope(rule, { req, id: other } as never)
+                if (!scope || (scope !== true && !(await insideScope(req, o.events, scope, [other])))) throw new APIError('Event not found.', 404, undefined, true)
+              }
           }
           if (data.recurring) data.reusable = true
           if (!data.slug && data.name) data.slug = await freeSlug(req, o, slugify(data.name), data, originalDoc?.id)
@@ -152,15 +178,18 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
       ],
       afterChange: [
         async ({ doc, previousDoc, req }) => {
-          // "Not a duplicate" holds both ways.
+          // "Not a duplicate" holds both ways. The plugin's own mirror write doesn't mirror again.
           const before = new Set((previousDoc?.notDuplicateOf ?? []).map(idOf))
-          for (const other of (doc.notDuplicateOf ?? []).map(idOf).filter((x: string) => !before.has(x))) {
-            const e = (await req.payload.findByID({ collection: o.events as never, id: other, depth: 0, overrideAccess: true, draft: true, disableErrors: true, req })) as EventDoc | null
-            const theirs = (e?.notDuplicateOf ?? []).map(idOf)
-            // Checked in beforeChange against the caller's own scope; this write is the plugin's.
-            if (e && !theirs.includes(String(doc.id)))
-              await req.payload.update({ collection: o.events as never, id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] } as never, overrideAccess: true, req: childReq(req, { eventsSkipSync: true, eventsInternal: true }) })
-          }
+          if (!internal(req))
+            for (const other of (doc.notDuplicateOf ?? []).map(idOf).filter((x: string) => !before.has(x)))
+              // One at a time per event, so two events of a bulk update naming the same one both end up on its list.
+              await oneAtATime(other, async () => {
+                const e = (await req.payload.findByID({ collection: o.events as never, id: other, depth: 0, overrideAccess: true, draft: true, disableErrors: true, req })) as EventDoc | null
+                const theirs = (e?.notDuplicateOf ?? []).map(idOf)
+                // Checked in beforeChange against the caller's own scope; this write is the plugin's.
+                if (e && !theirs.includes(String(doc.id)))
+                  await req.payload.update({ collection: o.events as never, id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] } as never, overrideAccess: true, req: childReq(req, { eventsSkipSync: true, eventsInternal: true }) })
+              })
           if (req.context?.eventsSkipSync) return doc
           const changed = doc.ruleFingerprint !== previousDoc?.ruleFingerprint || doc.recurring !== previousDoc?.recurring || doc._status !== previousDoc?._status
           if (changed && (doc.recurring || previousDoc?.recurring)) await syncDates(req.payload, doc as EventDoc, { req })
