@@ -1,7 +1,7 @@
 import { APIError, commitTransaction, initTransaction, killTransaction, type Payload, type PayloadRequest, type Where } from 'payload'
 
 import { instantToWall, toICalRule } from './rules.js'
-import { asPlugin, eventsOptions, idOf, ruleOf } from './sync.js'
+import { asPlugin, eventsOptions, idOf, protection, ruleOf } from './sync.js'
 import { childReq } from './request.js'
 import type { EventDateDoc, EventDoc, Venue } from './types.js'
 
@@ -135,7 +135,7 @@ export async function arrangeDates(req: PayloadRequest, input: { event: string; 
     const d = byId.get(id)!
     if (event.recurring && !input.allIndividual && d.source === 'rule' && new Date(d.starts).getTime() >= now)
       refused.push(`${d.title ?? id}: the rule would make it again. Turn off “Recurring” first, or leave it here.`)
-    const why = await o.protectDate?.({ req, date: d, action: 'move' })
+    const why = await protection(o, { req, date: d, action: 'move' })
     if (why) refused.push(`${d.title ?? id}: ${why}`)
   }
   const plan: Plan = {
@@ -187,7 +187,7 @@ export async function mergeEvents(req: PayloadRequest, input: { into: string; fr
   const refused: string[] = []
   for (const s of sources) for (const f of o.copyToDates) if (idOf(s[f]) !== idOf(into[f])) refused.push(`${s.name}: it belongs to a different ${f}.`)
   for (const d of moving) {
-    const why = await o.protectDate?.({ req, date: d, action: 'move' })
+    const why = await protection(o, { req, date: d, action: 'move' })
     if (why) refused.push(`${d.title ?? d.id}: ${why}`)
   }
   const summary = `${sources.length === 1 ? '1 event merges' : `${sources.length} events merge`} into “${into.name}”; ${moving.length === 1 ? '1 date moves' : `${moving.length} dates move`}; ${sources.length === 1 ? 'its address leads' : 'their addresses lead'} to it.`

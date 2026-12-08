@@ -1,4 +1,4 @@
-import type { Access, Where } from 'payload'
+import type { Access, PayloadRequest, Where } from 'payload'
 
 /**
  * The default write rule (since 2026-11-11): the signed-in user belongs to the admin collection (`admin.user` in the
@@ -37,3 +37,31 @@ export const strictWrite =
   async (args) =>
     (await writeScope(rule, args)) ?? false
 
+
+/**
+ * Whether every event in `ids` is inside `scope`. Missing events count as outside, so the answer never says which
+ * ones exist. Drafts count. A failed lookup is a no.
+ */
+export async function insideScope(req: PayloadRequest, collection: string, scope: true | Where, ids: unknown[]): Promise<boolean> {
+  const wanted = [...new Set(ids.filter((id) => id !== undefined && id !== null).map(String))].filter(Boolean)
+  if (!wanted.length) return true
+  try {
+    const where: Where = scope === true ? { id: { in: wanted } } : { and: [{ id: { in: wanted } }, scope] }
+    const { docs } = await req.payload.find({ collection: collection as never, where, limit: 0, depth: 0, pagination: false, draft: true, overrideAccess: true, req })
+    return new Set(docs.map((d) => String((d as { id: unknown }).id))).size === wanted.length
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Two saves of the same records at the same moment: MongoDB aborts one transaction with a write conflict and keeps
+ * none of its writes. It's answered as a conflict (409) the person can retry, never a 500.
+ */
+export function isWriteConflict(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > 4) return false
+  const e = error as { code?: unknown; codeName?: unknown; errorLabels?: unknown; cause?: unknown }
+  if (e.code === 112 || e.codeName === 'WriteConflict') return true
+  if (Array.isArray(e.errorLabels) && e.errorLabels.includes('TransientTransactionError')) return true
+  return isWriteConflict(e.cause, depth + 1)
+}

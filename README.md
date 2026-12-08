@@ -2,7 +2,7 @@
 
 Events for Payload: events and their dates, with repeat rules in each event's own timezone, near-me search, appearances and drop-off, a duplicate check, merge and split, and calendar files.
 
-**Status:** early, 0.x. The core passes 36 tests against a real Payload 3.92 and MongoDB with made-up events. The admin screens (live rule preview, the duplicate check, Arrange dates, organizer suggestions) were tried in a browser on a local copy of a real site with made-up events, with axe finding nothing in them. It isn't in use on any site yet.
+**Status:** early, 0.x. The core passes 75 tests against a real Payload 3.92 and MongoDB with made-up events. The admin screens (live rule preview, the duplicate check, Arrange dates, organizer suggestions) were tried in a browser on a local copy of a real site with made-up events, with axe finding nothing in them. It isn't in use on any site yet.
 
 ## What it does
 
@@ -61,6 +61,8 @@ events({
 - **Who reads what.** Visitors and signed-in people read published events and their dates. Drafts are for those `access.write` lets in, and only where it lets them (a write rule that returns a query limits draft reads the same way). Pass `access.read` to replace this.
 - **Who writes.** See [Access](#access).
 - **Copied fields** (`copyToDates`) always come from the event: a value sent with a date is replaced, on create, on every edit and when the date moves to another event. So a date can't claim another site.
+- **Protecting dates.** `protectDate` returns a reason to refuse, or `null` to let the change go ahead. Only `null` lets it go: `false`, `undefined`, an empty string or anything else keeps the date, so a check that goes wrong never loses one.
+- **Fields only Events sets.** `source`, `edited`, `slot` and `generatedBy` on dates, and `formerSlugs`, `ruleSummary` and `ruleFingerprint` on events. A value sent for them through REST, GraphQL or the Local API is dropped.
 
 ## Access
 
@@ -74,7 +76,17 @@ events({
 
 With no `access.write`, only users of your admin collection (`admin.user` in your Payload config, usually `users`) can write. Accounts from any other auth collection, such as site members, are refused.
 
+"Not a duplicate" is saved on both events, so every event it names must be one the caller may change, through the endpoint, a save or a bulk update. `access.write` is asked about each named event by its id, and only `true`, or a query the event is inside, lets it through. Anything else is a 404, and neither event changes. Server code that skips access and passes no user can link any events. If it passes a user, that user is checked. Duplicating an event checks every mark it carries, and restoring a version is always checked as the request's user, even from server code.
+
+Two saves of the same event at the same moment: MongoDB keeps one and aborts the other, which is answered 409 with a message to reload and try again.
+
 **Changed 2026-11-11 (unreleased):** the default used to let any signed-in account write, members of other auth collections included, and the endpoints took any truthy answer from `access.write` as a yes. Sites relying on the old default must pass the option, for example `access: { write: ({ req }) => Boolean(req.user) }`.
+
+## The plugin's own writes
+
+When Events makes, moves or removes dates itself, merges or splits events, or writes the second half of a "not a duplicate" mark, it does so on a copy of the request with `eventsInternal: true` in its `context`. Those writes don't ask `protectDate`, don't mark a date as edited, skip the drop-off check, and may set the fields only Events sets.
+
+Only server code can set that flag. Payload doesn't fill `req.context` from REST or GraphQL input, so it's reachable from a Local API call that passes `context: { eventsInternal: true }`, or from a hook or plugin on your site that sets it. Treat it like `overrideAccess`, and never copy request input into `context`. `eventsSkipSync` works the same way and skips redoing a recurring event's dates on that save.
 
 ## Commands
 
