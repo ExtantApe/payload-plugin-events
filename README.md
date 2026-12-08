@@ -2,7 +2,7 @@
 
 Events for Payload: events and their dates, with repeat rules in each event's own timezone, near-me search, appearances and drop-off, a duplicate check, merge and split, and calendar files.
 
-**Status:** early, 0.x. The core passes 118 tests against a real Payload 3.92 and MongoDB with made-up events. The admin screens (live rule preview, the duplicate check, Arrange dates, organizer suggestions) were tried in a browser on a local copy of a real site with made-up events, with axe finding nothing in them. It isn't in use on any site yet.
+**Status:** early, 0.x. The core passes 124 tests against a real Payload 3.92 and MongoDB with made-up events. The admin screens (live rule preview, the duplicate check, Arrange dates, organizer suggestions) were tried in a browser on a local copy of a real site with made-up events, with axe finding nothing in them. It isn't in use on any site yet.
 
 ## What it does
 
@@ -13,6 +13,7 @@ Events for Payload: events and their dates, with repeat rules in each event's ow
   - The dates Events makes, moves or removes itself are written on a request of its own: a copy of yours with the same user, locale and transaction, and its own `context`. Your `req.context` is never changed, and events saved together in a bulk update each redo their own dates.
 - **Appearances** (optional): a date can say "we'll be there", and only those dates take drop-offs. New dates of reusable and recurring events start ticked unless the event says otherwise.
 - **Locations.** Your `geocode` function turns a venue into a map point. `nearbyDates` and `dropOffDates` search by distance, and drop-off defaults to 150 miles and 2 weeks to 4 months ahead.
+- **Websites.** An event's `website` takes only an `http://` or `https://` address with no user name or password in it, from every write, drafts and autosaves included. A value stored before this check that isn't one reads back as null, and the next save clears it.
 - **Duplicates.** `findSimilar` matches a similar name, the same organizer or website, or the same venue within a day, and returns the question to ask. "Not a duplicate" is remembered.
 - **Merge and split.** `arrangeDates` splits dates into new events. `mergeEvents` folds events into one reusable event; their old addresses lead to it, through `eventBySlug`.
   - Both show a plan first, run in one transaction as the signed-in person, and refuse a protected date.

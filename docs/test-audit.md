@@ -2,6 +2,16 @@
 
 Newest first.
 
+## 2026-12-08: the website field (K892)
+
+Suite: 118 tests before, 124 after (`npm test`).
+
+- **Promises.** An event's `website` holds only an `http://` or `https://` address with no user name or password, from every write. A value stored before that reads back as null everywhere, and the next save clears it.
+- **Gaps found.** Payload skips `validate` on draft saves, and events keep drafts, so a draft create or edit stored any value. The old pattern also let an address with sign-in details through on a published save. Nothing checked the read side.
+- **Added (6), in `test/website.test.ts`.** The check itself; Local API create, draft create, edit, draft edit and bulk edit, as a user and as server code; REST create, draft create, edit, draft and autosave edits and bulk edits; GraphQL create, edit and draft edit; a value planted straight in the database (row and versions) read as null through find, findByID, drafts, versions, REST signed in and out, and GraphQL single and list; the next save clears it, and `findSimilar` never compares it.
+- **Failed first.** With `src/collections.ts` put back, 5 of the 6 fail.
+- **Skipped.** The admin screens (they use the same field), PostgreSQL and SQLite, and a real site.
+
 ## 2026-12-08: third security review (K1138)
 
 Suite: 113 tests before, 118 after (`npm test`).
