@@ -13,7 +13,7 @@ Events for Payload: events and their dates, with repeat rules in each event's ow
   - The dates Events makes, moves or removes itself are written on a request of its own: a copy of yours with the same user, locale and transaction, and its own `context`. Your `req.context` is never changed, and events saved together in a bulk update each redo their own dates.
 - **Appearances** (optional): a date can say "we'll be there", and only those dates take drop-offs. New dates of reusable and recurring events start ticked unless the event says otherwise.
 - **Locations.** Your `geocode` function turns a venue into a map point. `nearbyDates` and `dropOffDates` search by distance, and drop-off defaults to 150 miles and 2 weeks to 4 months ahead.
-- **Websites.** An event's `website` takes only an `http://` or `https://` address with no user name or password in it, from every write, drafts and autosaves included. A value stored before this check that isn't one reads back as null, and the next save clears it.
+- **Websites.** An event's `website` takes only an `http://` or `https://` address with no user name or password in it, from every write, drafts and autosaves included. A value stored before this check that isn't one reads back as null, and the next save clears it from the event. Until then, `payload.findDistinct` can return it and a `where` filter on `website` can match it. Earlier versions of the event keep the old value until they are pruned.
 - **Duplicates.** `findSimilar` matches a similar name, the same organizer or website, or the same venue within a day, and returns the question to ask. "Not a duplicate" is remembered.
 - **Merge and split.** `arrangeDates` splits dates into new events. `mergeEvents` folds events into one reusable event; their old addresses lead to it, through `eventBySlug`.
   - Both show a plan first, run in one transaction as the signed-in person, and refuse a protected date.
@@ -84,7 +84,6 @@ A query also covers what is saved. A new or edited event, a duplicate or a resto
 - **A missing site is outside.** A curator creating an event with no site gets a 404, since no site is inside their query. Set the site in the request, or in a `beforeValidate` hook if your site fills it in.
 - **A list or an object** sent for a field that holds one plain value is refused with a 404, instead of reaching the database.
 - **`true` isn't checked against what is saved.** A rule that answers `true` (for an id, say) lets the save through as it is. If such a rule should depend on the new values, it has to read `data` itself; Payload passes it, and Events passes the event as it would be saved.
-- **Stored website values.** Until the next save clears an old invalid `website` value, `payload.findDistinct` can return it and a `where` filter on `website` can match it.
 
 With no `access.write`, only users of your admin collection (`admin.user` in your Payload config, usually `users`) can write. Accounts from any other auth collection, such as site members, are refused.
 
