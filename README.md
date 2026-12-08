@@ -2,7 +2,7 @@
 
 Events for Payload: events and their dates, with repeat rules in each event's own timezone, near-me search, appearances and drop-off, a duplicate check, merge and split, and calendar files.
 
-**Status:** early, 0.x. The core passes 75 tests against a real Payload 3.92 and MongoDB with made-up events. The admin screens (live rule preview, the duplicate check, Arrange dates, organizer suggestions) were tried in a browser on a local copy of a real site with made-up events, with axe finding nothing in them. It isn't in use on any site yet.
+**Status:** early, 0.x. The core passes 93 tests against a real Payload 3.92 and MongoDB with made-up events. The admin screens (live rule preview, the duplicate check, Arrange dates, organizer suggestions) were tried in a browser on a local copy of a real site with made-up events, with axe finding nothing in them. It isn't in use on any site yet.
 
 ## What it does
 
@@ -73,6 +73,8 @@ events({
 | `true` | Any event |
 | A query, such as `{ tenant: { in: [...] } }` | Only events inside it. The endpoints load every event a request names through the query, and answer 404 if one is outside it, so a curator of one site can't arrange, merge or mark events of another, and a merge that mixes sites is refused whole |
 | Anything else | No. That includes `false`, `1`, `'yes'`, an empty `{}` (it would match every event), an array, and an error thrown or rejected. An error is a 403 (401 if nobody is signed in), never a 500 |
+
+A query also covers what is saved. A new or edited event, a duplicate or a restore must come out inside it, and a new date, or a date moved to another event, must join an event inside it. Anything else is a 404 and nothing is written. Where a save changes a field the query names, Events works the query out itself and reads `equals`, `not_equals`, `in`, `not_in`, `exists`, `and` and `or` on top-level fields; any other condition on a changed field counts as a no, so keep site queries to those. Server code that skips access and passes no user can save anything. If it passes a user, that user is checked, and a restore is always checked as the request's user.
 
 With no `access.write`, only users of your admin collection (`admin.user` in your Payload config, usually `users`) can write. Accounts from any other auth collection, such as site members, are refused.
 

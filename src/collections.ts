@@ -5,6 +5,7 @@ import { timezoneField, venueFields, ruleFields } from './fields.js'
 import { describeRule, nextOccurrences, ruleFingerprint, ruleProblems } from './rules.js'
 import { asPlugin, dayOf, eventsOptions, idOf, protection, ruleOf, syncDates } from './sync.js'
 import { childReq } from './request.js'
+import { wouldBeInside } from './scope.js'
 import type { EventDateDoc, EventDoc, ResolvedEventsOptions, Venue } from './types.js'
 
 const internal = (req: PayloadRequest) => req.context?.eventsInternal === true
@@ -40,6 +41,32 @@ function keepLocked(req: PayloadRequest, fields: string[], data: Record<string, 
  * hook. Kept here, out of reach of callers: nothing in `req.context` can claim it.
  */
 const accessSkipped = new WeakSet<PayloadRequest>()
+
+/**
+ * Both collections' `beforeOperation` hook. Payload tells only this hook whether access was skipped. It's recorded on
+ * the operation's own request, a copy of the caller's, so the caller's `req.context` is never changed and a value
+ * passed in is replaced. Every create and update gets a fresh copy, so a nested call that reuses a request never
+ * inherits the mark. A restore runs its hooks on the caller's own request, which can't be marked safely, so it's never
+ * trusted.
+ */
+const recordSkippedAccess = ({ args, operation, overrideAccess }: { args: { req: PayloadRequest }; operation: string; overrideAccess?: boolean }) => {
+  if (operation === 'restoreVersion') {
+    accessSkipped.delete(args.req)
+    return args
+  }
+  if (operation !== 'create' && operation !== 'update') return args
+  const req = childReq(args.req)
+  if (overrideAccess === true) accessSkipped.add(req)
+  return { ...args, req }
+}
+
+/** Server code that skipped access and passed no user is trusted, as Payload trusts it. So are the plugin's own writes. */
+const trusted = (req: PayloadRequest) => internal(req) || (accessSkipped.has(req) && !req.user)
+
+const notFound = (message = 'Event not found.'): never => {
+  throw new APIError(message, 404, undefined, true)
+}
+const OUTSIDE = 'This event would be outside what you may change, so it wasn’t saved.'
 
 /** Runs `fn` after any earlier call for the same key has finished, within this server process. */
 const queues = new Map<string, Promise<unknown>>()
@@ -133,22 +160,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
       { name: 'formerSlugs', type: 'text', hasMany: true, admin: { readOnly: true, position: 'sidebar', description: 'Old addresses that lead here after a merge.' } },
     ],
     hooks: {
-      beforeOperation: [
-        // Payload tells only this hook whether access was skipped. It's recorded on the operation's own request,
-        // a copy of the caller's, so the caller's `req.context` is never changed and a value passed in is replaced.
-        // Every create and update gets a fresh copy, so a nested call that reuses a request never inherits the mark.
-        // A restore runs its hooks on the caller's own request, which can't be marked safely, so it's never trusted.
-        ({ args, operation, overrideAccess }) => {
-          if (operation === 'restoreVersion') {
-            accessSkipped.delete(args.req)
-            return args
-          }
-          if (operation !== 'create' && operation !== 'update') return args
-          const req = childReq(args.req)
-          if (overrideAccess === true) accessSkipped.add(req)
-          return { ...args, req }
-        },
-      ],
+      beforeOperation: [recordSkippedAccess as never],
       beforeChange: [
         async ({ data, originalDoc, operation, req }) => {
           keepLocked(req, EVENT_LOCKED, data, originalDoc)
@@ -162,8 +174,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
             // Server code that skipped access and passed no user is trusted, as Payload trusts it. With a user, the
             // check applies even when access was skipped, and a restore is always checked. Each named event gets the rule's own answer about it;
             // a refusal, an odd answer or an error is a 404.
-            const trusted = accessSkipped.has(req) && !req.user
-            if (added.length && !trusted)
+            if (added.length && !trusted(req))
               for (const other of added) {
                 const scope = await writeScope(rule, { req, id: other } as never)
                 if (!scope || (scope !== true && !(await insideScope(req, o.events, scope, [other])))) throw new APIError('Event not found.', 404, undefined, true)
@@ -186,6 +197,15 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
               data.ruleSummary = `${describeRule(rule)} (${rule.timezone}).${next.length ? `\nNext: ${next.map((n) => fmt.format(n.starts)).join(' · ')}` : '\nNo more dates.'}`
               data.ruleFingerprint = ruleFingerprint(rule)
             }
+          }
+          // The event as it would be saved must be inside the caller's write scope. Payload applies a query from the
+          // rule to the event already there, never to a new event or to an edit's new values, so it's checked here,
+          // before anything is written. A restore is always checked as the request's user.
+          if (!trusted(req)) {
+            const saved = operation === 'update' && originalDoc?.id !== undefined ? { id: originalDoc.id, doc: originalDoc as Record<string, unknown> } : undefined
+            const result = saved ? { ...saved.doc, ...data } : data
+            const scope = await writeScope(rule, { req, id: saved?.id, data: result } as never)
+            if (!scope || (scope !== true && !(await wouldBeInside(req, o.events, scope, result, saved)))) notFound(OUTSIDE)
           }
           return data
         },
@@ -291,12 +311,21 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
       { name: 'generatedBy', type: 'text', admin: { hidden: true } },
     ],
     hooks: {
+      beforeOperation: [recordSkippedAccess as never],
       beforeChange: [
         async ({ data, originalDoc, operation, req }) => {
           keepLocked(req, DATE_LOCKED, data, originalDoc)
           if (operation === 'create' && !internal(req)) data.source = 'manual'
           const merged = { ...originalDoc, ...data } as EventDateDoc
           const eventId = idOf(merged.event)
+          // A date takes its event's copied fields (the site, say), so a new date, or one moving to another event, must
+          // join an event the caller may change. Asked before the event is looked up, so a missing event and one
+          // outside the scope give the same 404.
+          const joining = operation === 'create' || idOf(originalDoc?.event) !== eventId
+          if (joining && merged.event != null && !trusted(req)) {
+            const scope = await writeScope(rule, { req, id: eventId } as never)
+            if (!scope || (scope !== true && !(await insideScope(req, o.events, scope, [eventId])))) notFound()
+          }
           const event = (await req.payload.findByID({ collection: o.events as never, id: eventId, depth: 0, overrideAccess: true, draft: true, disableErrors: true, req })) as EventDoc | null
           if (!event) bad('Choose the event this date belongs to.')
           const own = !internal(req)

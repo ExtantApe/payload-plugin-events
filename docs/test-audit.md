@@ -2,6 +2,19 @@
 
 Newest first.
 
+## 2026-12-08: what is saved stays inside the write scope (K1138)
+
+Suite: 75 tests before, 93 after (`npm test`; all new ones in `test/site-scope.test.ts`, its own in-memory MongoDB replica set, made-up events and users, driven through the Local API, Payload's REST handler with signed-in tokens, and GraphQL).
+
+- **Promise.** A caller whose write rule answers with a query can't save an event outside it, or add or move a date onto an event outside it, by any path. Server code that skips access with no user is trusted; nothing in `req.context` can claim that.
+- **Gap found.** The query only limited which saved documents a caller could reach. Creates, and the new values of an edit, a duplicate or a restore, weren't checked, and neither was the event a date joins.
+- **Added (18).**
+  - Events (12): a site A curator creating on site B or with no site (Local API, published and draft); moving their own event to site B or to no site (published and draft, no version kept); REST create, draft create, edit, draft, autosave and bulk edit; a Local API bulk edit; GraphQL create and edit, and an own-site GraphQL edit; a duplicate onto site B by REST and the Local API, and an ordinary duplicate; a restore onto site B by the Local API and REST, an own-site restore, and a curator of both sites restoring it; skipped access with a curator passed (create and edit), a context flag, and server code with no user; a no-user caller with access checked held to what the rule allows without a user; own-site creates and edits by the Local API and REST with the caller's `context` left as it was; a curator of both sites and a platform admin moving events between sites; a rule that throws at the check, an operator the plugin can't read on a changed field (refused) and on an unchanged one (asked of the database), and an `or` query.
+  - Dates (4): a site A curator adding a date to a site B event (Local API, REST, skipped access with a user); moving their own date onto a site B event (Local API, REST, Local API and REST bulk); a missing event and one outside the scope answering the same 404 body; own-site dates, moves between own events, a curator of both sites moving across them, a platform admin, and server code with no user.
+  - The query reader (2): each operator on single values, lists and loaded relationships, and every shape it can't read counted as outside.
+- **Failed first.** With `src/collections.ts` put back to `5e901ed`, 13 of the 18 failed. The 5 that passed check normal flows (own site, both sites) and the query reader, which is new code.
+- **Skipped.** GraphQL writes of dates (the same collection hook as REST, which is covered), PostgreSQL and SQLite, the admin screens, and a real site. Endpoints (merge, arrange) aren't retested here: they write as the plugin, after their own scope check, which `test/access-scoped.test.ts` covers.
+
 ## 2026-12-08: duplicates and restores (K1137, third review)
 
 Suite: 72 tests before, 75 after (`npm test`; all three in `test/guards.test.ts`).
