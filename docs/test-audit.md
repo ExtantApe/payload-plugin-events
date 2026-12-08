@@ -2,6 +2,20 @@
 
 Newest first.
 
+## 2026-12-08: review fixes after the request-context change (K1137)
+
+Suite: 52 tests before, 67 after (`npm test`; the new file is `test/guards.test.ts`, against a real Payload 3.92 and an in-memory MongoDB replica set, with made-up events and users, driven through the Local API and through Payload's own REST handler with signed-in tokens).
+
+- **Promises.** "Not a duplicate" is written on both events, so it only names events the caller may change. `protectDate` only lets a date go on `null`. The fields only Events sets (`source`, `edited`, `slot` and `generatedBy` on dates; `formerSlugs`, `ruleSummary` and `ruleFingerprint` on events) can't be written by anyone else. Two saves at the same moment answer 409 or succeed, never 500.
+- **Gaps found.** The reciprocal "not a duplicate" write had no scope check. `protectDate` let any falsy answer through. Nothing stopped a request from writing the plugin-only fields. A MongoDB write conflict between two saves was answered 500.
+- **Added (15).**
+  - Scope (6): a site A curator naming a site B event through the Local API (create, edit and a mixed list), REST (create and edit) and bulk updates (Local API and REST) is refused, and neither event changes; a curator of both sites links across them; a site A curator still links site A events by save, REST and the endpoint; server code that skips access still links.
+  - Plugin-only fields (3): a new date sent with them is saved as hand-made, by REST and the Local API; an edit of a rule-made date keeps them and is marked edited; an event's old addresses and rule summary can't be written, and the owner of an address keeps it.
+  - `protectDate` (3): `false`, `0`, `''`, `undefined`, `'true'` and `{}` each refuse deleting a date (Local API and REST) and its event, moving a date and a merge plan, and keep rule-made dates through a rule change; `null` lets each go.
+  - Saves at the same moment (3): four rule changes to one event at once over REST, two deletes, two merges and three "not a duplicate" marks at once, each answering only 200, 201, 404 or 409, with one consistent set of dates after; and a unit test of the conflict check and both collections' error hooks.
+- **Failed first.** With `src/` put back to `b3574fd` (and two small exports added so the file loads), 12 of the 15 failed. The 3 that passed are the ones that check normal flows still work (both sites, same site, server code). With the fix, all 15 passed in five runs in a row.
+- **Skipped.** GraphQL writes (they run the same collection hooks as REST), PostgreSQL and SQLite (no write conflicts of this kind to map), the admin screens, and a site. The same-moment tests can't force a conflict every run; the unit test covers the 409 answer itself.
+
 ## 2026-12-08: the plugin's own writes on their own request (K892)
 
 Suite: 48 tests before, 52 after (`npm test`).

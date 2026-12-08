@@ -1,9 +1,9 @@
 import { APIError, type Access, type CollectionConfig, type Field, type PayloadRequest, type Where } from 'payload'
 
-import { adminUsersOnly, strictWrite, writeScope } from './access.js'
+import { adminUsersOnly, insideScope, isWriteConflict, strictWrite, writeScope } from './access.js'
 import { timezoneField, venueFields, ruleFields } from './fields.js'
 import { describeRule, nextOccurrences, ruleFingerprint, ruleProblems } from './rules.js'
-import { asPlugin, dayOf, eventsOptions, idOf, ruleOf, syncDates } from './sync.js'
+import { asPlugin, dayOf, eventsOptions, idOf, protection, ruleOf, syncDates } from './sync.js'
 import { childReq } from './request.js'
 import type { EventDateDoc, EventDoc, ResolvedEventsOptions, Venue } from './types.js'
 
@@ -19,6 +19,25 @@ const slugify = (s: string) =>
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 80) || 'event'
+
+/**
+ * Fields only Events sets. A value sent by anyone else, through REST, GraphQL or the Local API, is dropped: a new
+ * record starts without it and an edit keeps what was there. Only the plugin's own writes (`eventsInternal`) set them.
+ */
+const EVENT_LOCKED = ['ruleSummary', 'ruleFingerprint', 'formerSlugs']
+const DATE_LOCKED = ['source', 'edited', 'slot', 'generatedBy']
+function keepLocked(req: PayloadRequest, fields: string[], data: Record<string, unknown>, originalDoc?: Record<string, unknown>) {
+  if (internal(req)) return
+  for (const f of fields) {
+    if (!(f in data)) continue
+    if (originalDoc && f in originalDoc) data[f] = originalDoc[f]
+    else delete data[f]
+  }
+}
+
+/** Two saves at the same moment: the one MongoDB aborts gets a 409 to retry, never a 500. */
+const conflictAnswer = ({ error }: { error: unknown }) =>
+  isWriteConflict(error) ? { status: 409, response: { errors: [{ message: 'Someone else saved this at the same moment. Reload to see where it stands, then try again.' }] } } : undefined
 
 const sameVenue = (a?: Venue | null, b?: Venue | null) => JSON.stringify(a ?? {}) === JSON.stringify(b ?? {})
 const hasVenue = (v?: Venue | null) => Boolean(v && Object.values(v).some((x) => typeof x === 'string' && x.trim()))
@@ -96,7 +115,20 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
     ],
     hooks: {
       beforeChange: [
-        async ({ data, originalDoc, req }) => {
+        async ({ data, originalDoc, operation, req }) => {
+          keepLocked(req, EVENT_LOCKED, data, originalDoc)
+          // "Not a duplicate" is written on both events, so each event newly named must be one the caller may
+          // change. Checked here, before anything is written, so a refusal leaves both events as they were.
+          if (!internal(req)) {
+            const before = new Set(((originalDoc?.notDuplicateOf ?? []) as unknown[]).map(idOf))
+            const added = ((data.notDuplicateOf ?? []) as unknown[]).map(idOf).filter((x) => !before.has(x) && x !== String(originalDoc?.id))
+            if (added.length) {
+              // The same answer the collection's access got. No answer at all means the caller skipped access
+              // (`overrideAccess`, server code), as Payload allows.
+              const scope = await writeScope(rule, { req, data, ...(operation === 'update' && originalDoc?.id !== undefined ? { id: originalDoc.id } : {}) } as never)
+              if (scope && scope !== true && !(await insideScope(req, o.events, scope, added))) throw new APIError('Event not found.', 404, undefined, true)
+            }
+          }
           if (data.recurring) data.reusable = true
           if (!data.slug && data.name) data.slug = await freeSlug(req, o, slugify(data.name), data, originalDoc?.id)
           else if (data.slug && data.slug !== originalDoc?.slug) data.slug = await freeSlug(req, o, slugify(data.slug), data, originalDoc?.id)
@@ -125,8 +157,9 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
           for (const other of (doc.notDuplicateOf ?? []).map(idOf).filter((x: string) => !before.has(x))) {
             const e = (await req.payload.findByID({ collection: o.events as never, id: other, depth: 0, overrideAccess: true, draft: true, disableErrors: true, req })) as EventDoc | null
             const theirs = (e?.notDuplicateOf ?? []).map(idOf)
+            // Checked in beforeChange against the caller's own scope; this write is the plugin's.
             if (e && !theirs.includes(String(doc.id)))
-              await req.payload.update({ collection: o.events as never, id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] } as never, overrideAccess: true, req: childReq(req, { eventsSkipSync: true }) })
+              await req.payload.update({ collection: o.events as never, id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] } as never, overrideAccess: true, req: childReq(req, { eventsSkipSync: true, eventsInternal: true }) })
           }
           if (req.context?.eventsSkipSync) return doc
           const changed = doc.ruleFingerprint !== previousDoc?.ruleFingerprint || doc.recurring !== previousDoc?.recurring || doc._status !== previousDoc?._status
@@ -138,11 +171,12 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
         async ({ id, req }) => {
           const { docs } = await req.payload.find({ collection: o.dates as never, where: { event: { equals: id } }, limit: 0, depth: 0, overrideAccess: true, pagination: false, req })
           for (const d of docs as unknown as EventDateDoc[]) {
-            const why = await o.protectDate?.({ req, date: d, action: 'delete' })
+            const why = await protection(o, { req, date: d, action: 'delete' })
             if (why) bad(`This event can’t be deleted: ${why}`)
           }
         },
       ],
+      afterError: [conflictAnswer],
       afterDelete: [
         async ({ id, req }) => {
           await asPlugin(req, (r) => req.payload.delete({ collection: o.dates as never, where: { event: { equals: id } }, overrideAccess: true, req: r }))
@@ -216,6 +250,8 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
     hooks: {
       beforeChange: [
         async ({ data, originalDoc, operation, req }) => {
+          keepLocked(req, DATE_LOCKED, data, originalDoc)
+          if (operation === 'create' && !internal(req)) data.source = 'manual'
           const merged = { ...originalDoc, ...data } as EventDateDoc
           const eventId = idOf(merged.event)
           const event = (await req.payload.findByID({ collection: o.events as never, id: eventId, depth: 0, overrideAccess: true, draft: true, disableErrors: true, req })) as EventDoc | null
@@ -223,7 +259,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
           const own = !internal(req)
 
           if (operation === 'update' && originalDoc && idOf(originalDoc.event) !== eventId && own) {
-            const why = await o.protectDate?.({ req, date: originalDoc as EventDateDoc, action: 'move' })
+            const why = await protection(o, { req, date: originalDoc as EventDateDoc, action: 'move' })
             if (why) bad(`This date can’t move to another event: ${why}`)
           }
           // Copied fields (the site, say) always come from the event, never from the request: a date can't claim
@@ -271,10 +307,11 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
         async ({ id, req }) => {
           if (internal(req) || !o.protectDate) return
           const date = (await req.payload.findByID({ collection: o.dates as never, id, depth: 0, overrideAccess: true, req })) as unknown as EventDateDoc
-          const why = await o.protectDate({ req, date, action: 'delete' })
+          const why = await protection(o, { req, date, action: 'delete' })
           if (why) bad(`This date can’t be deleted: ${why}`)
         },
       ],
+      afterError: [conflictAnswer],
     },
   }
 

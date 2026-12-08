@@ -1,6 +1,6 @@
 import { addDataAndFileToRequest, APIError, type Config, type Endpoint, type PayloadRequest, type Plugin } from 'payload'
 
-import { adminUsersOnly, writeScope } from './access.js'
+import { adminUsersOnly, insideScope, writeScope } from './access.js'
 import { eventCollections } from './collections.js'
 import { timezones } from './fields.js'
 import { describeRule, nextOccurrences, ruleProblems } from './rules.js'
@@ -29,16 +29,7 @@ async function mayWrite(req: PayloadRequest, ids: unknown[] = []) {
   const scope = await writeScope(o.access?.write ?? adminUsersOnly, { req } as never)
   if (!scope) throw new APIError('You can’t change events.', req.user ? 403 : 401, undefined, true)
   if (scope === true) return
-  const wanted = [...new Set(ids.filter((id) => id !== undefined && id !== null).map(String))].filter(Boolean)
-  if (!wanted.length) return
-  let inside = 0
-  try {
-    const { docs } = await req.payload.find({ collection: o.events as never, where: { and: [{ id: { in: wanted } }, scope] }, limit: 0, depth: 0, pagination: false, draft: true, overrideAccess: true, req })
-    inside = new Set(docs.map((d) => String((d as { id: unknown }).id))).size
-  } catch {
-    inside = 0
-  }
-  if (inside !== wanted.length) throw new APIError('Event not found.', 404, undefined, true)
+  if (!(await insideScope(req, o.events, scope, ids))) throw new APIError('Event not found.', 404, undefined, true)
 }
 const body = async (req: PayloadRequest) => {
   await addDataAndFileToRequest(req)

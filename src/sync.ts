@@ -1,4 +1,4 @@
-import type { Payload, PayloadRequest } from 'payload'
+import { createLocalReq, type Payload, type PayloadRequest } from 'payload'
 
 import { childReq } from './request.js'
 import { occurrences, ruleFingerprint, ruleProblems, type RepeatRule } from './rules.js'
@@ -46,10 +46,19 @@ export async function asPlugin<T, R extends PayloadRequest | undefined>(req: R, 
   return fn(childReq(req, { eventsInternal: true }) as R)
 }
 
-async function protectedReason(payload: Payload, date: EventDateDoc, action: 'delete' | 'move', req?: PayloadRequest) {
-  const { protectDate } = eventsOptions(payload)
-  if (!protectDate) return null
-  return protectDate({ req: req ?? ({ payload, context: {} } as unknown as PayloadRequest), date, action })
+/** Said when `protectDate` answers something other than a reason or `null`. */
+export const UNCLEAR_PROTECTION = 'the site’s check for this date didn’t give a clear answer.'
+
+/**
+ * Asks the site's `protectDate` about a date. Only an exact `null` lets the change go ahead; a reason is passed on,
+ * and any other answer (`false`, `0`, `''`, `undefined`, an object) is treated as a refusal, so a check that goes
+ * wrong keeps the date rather than losing it. A thrown error is passed on and stops the change.
+ */
+export async function protection(o: Pick<ResolvedEventsOptions, 'protectDate'>, args: { req: PayloadRequest; date: EventDateDoc; action: 'delete' | 'move' }): Promise<string | null> {
+  if (!o.protectDate) return null
+  const answer: unknown = await o.protectDate(args)
+  if (answer === null) return null
+  return typeof answer === 'string' && answer.trim() ? answer.trim() : UNCLEAR_PROTECTION
 }
 
 /**
@@ -60,6 +69,8 @@ async function protectedReason(payload: Payload, date: EventDateDoc, action: 'de
 export async function syncDates(payload: Payload, event: EventDoc, opts: { now?: Date; req?: PayloadRequest } = {}) {
   const o = eventsOptions(payload)
   const now = opts.now ?? new Date()
+  // Without a request (a nightly job, say) the plugin makes one, so its own writes are still marked as its own.
+  const base = opts.req ?? ((await createLocalReq({}, payload)) as PayloadRequest)
   const rule = event.recurring && event._status !== 'draft' ? ruleOf(event.rule, o.defaultTimezone) : null
   const fp = rule ? ruleFingerprint(rule) : null
   const { docs } = await payload.find({
@@ -69,15 +80,15 @@ export async function syncDates(payload: Payload, event: EventDoc, opts: { now?:
     depth: 0,
     overrideAccess: true,
     pagination: false,
-    req: opts.req,
+    req: base,
   })
   const future = docs as unknown as (EventDateDoc & { slot?: string; generatedBy?: string })[]
   let removed = 0
   let created = 0
-  await asPlugin(opts.req, async (req) => {
+  await asPlugin(base, async (req) => {
     for (const d of future) {
       if (d.edited || (fp && d.generatedBy === fp)) continue
-      if (await protectedReason(payload, d, 'delete', req)) continue
+      if (await protection(o, { req, date: d, action: 'delete' })) continue
       await payload.delete({ collection: o.dates as never, id: d.id, overrideAccess: true, req })
       removed++
     }
