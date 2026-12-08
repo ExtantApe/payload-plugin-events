@@ -11,12 +11,54 @@ export const adminUsersOnly: Access = ({ req }) => {
   return typeof adminCollection === 'string' && adminCollection !== '' && collection === adminCollection
 }
 
-/** A query Payload can apply: a plain object with at least one key. An empty one would match every event, so it's not one. */
-export const asWhere = (v: unknown): Where | null => {
-  if (v === null || typeof v !== 'object' || Array.isArray(v)) return null
+const OPERATORS = new Set(['equals', 'contains', 'not_equals', 'in', 'all', 'not_in', 'exists', 'greater_than', 'greater_than_equal', 'less_than', 'less_than_equal', 'like', 'not_like', 'within', 'intersects', 'near'])
+const plainObject = (v: unknown): v is Record<string, unknown> => {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false
   const proto = Object.getPrototypeOf(v)
-  return (proto === Object.prototype || proto === null) && Object.keys(v).length > 0 ? (v as Where) : null
+  return proto === Object.prototype || proto === null
 }
+/**
+ * Whether every part of a query limits something. Payload and MongoDB read an empty query, an empty `and` or `or`, and
+ * an empty condition on a field as matching everything, so none of them counts (2026-12-08). Each field's condition
+ * must use Payload's own operators, with a real value: MongoDB reads `undefined` as `null`, and `null` or an empty
+ * string would grant every event with no site (`equals`), or every event (`like: ''`, `contains: ''`). Values the
+ * database can't compare (a list or object for `equals`, say) are refused here, not left to fail as a 500. The host's
+ * explicit "any value" forms stay: `not_equals: ''` or `null`, `not_in: [null]`, and `exists`.
+ */
+const blank = (v: unknown) => v === undefined || v === null || v === ''
+const scalar = (v: unknown) => typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || v instanceof Date
+const usable = (op: string, value: unknown) => {
+  if (value === undefined) return false
+  switch (op) {
+    case 'not_equals':
+      return value === null || scalar(value)
+    case 'not_in':
+      return Array.isArray(value) && value.every((x) => x === null || scalar(x))
+    case 'in':
+    case 'all':
+      return Array.isArray(value) && value.every((x) => !blank(x) && scalar(x))
+    case 'exists':
+      return value === true || value === false || value === 'true' || value === 'false'
+    case 'near':
+    case 'within':
+    case 'intersects':
+      return !blank(value)
+    default:
+      // equals, contains, like, not_like and the comparisons: one real value.
+      return !blank(value) && scalar(value)
+  }
+}
+function limits(w: unknown, depth: number): boolean {
+  if (depth > 20 || !plainObject(w) || !Object.keys(w).length) return false
+  return Object.entries(w).every(([k, v]) =>
+    k === 'and' || k === 'or'
+      ? Array.isArray(v) && v.length > 0 && v.every((part) => limits(part, depth + 1))
+      : plainObject(v) && Object.keys(v).length > 0 && Object.entries(v).every(([op, value]) => OPERATORS.has(op) && usable(op, value)),
+  )
+}
+
+/** A query Payload can apply that limits what it matches. Anything that would match every event is not one. */
+export const asWhere = (v: unknown): Where | null => (limits(v, 0) ? (v as Where) : null)
 
 /**
  * What a write rule's answer allows: `true` (everything), a query (only events inside it), or `null` (nothing).

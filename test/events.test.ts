@@ -4,6 +4,7 @@ import { buildConfig, createLocalReq, getPayload, type CollectionConfig, type Co
 import { configToSchema } from '@payloadcms/graphql'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { asPlugin } from '../src/sync.js'
 import { arrangeDates, dropOffDates, eventBySlug, eventCalendar, events, findSimilar, mergeEvents, nearbyDates, topUpRecurring, type EventDateDoc, type EventDoc } from '../src/index.js'
 
 /**
@@ -94,9 +95,11 @@ describe('recurring events', () => {
     expect(edited.edited).toBe(true)
     await payload.update({ collection: 'event-dates', id: ds[1]!.id, data: { notes: 'booked' } as never }) // also edited
     const protectedUntouched = ds[2]!
-    await payload.update({ collection: 'event-dates', id: protectedUntouched.id, data: { notes: 'booked' } as never, context: { eventsInternal: true } })
+    // Written as the plugin, so the date isn't marked edited and only its protection keeps it.
+    const asPluginWrite = async <T,>(fn: (req: PayloadRequest) => Promise<T>) => asPlugin((await createLocalReq({}, payload)) as PayloadRequest, fn)
+    await asPluginWrite((req) => payload.update({ collection: 'event-dates', id: protectedUntouched.id, data: { notes: 'booked' } as never, req }))
     const manual = await mkDate(e, { notes: 'extra social' })
-    const past = await payload.create({ collection: 'event-dates', data: { event: e.id, starts: new Date(Date.now() - 40 * 86_400_000).toISOString(), source: 'rule', slot: 'x', generatedBy: 'old' } as never, context: { eventsInternal: true } })
+    const past = await asPluginWrite((req) => (payload.create({ collection: 'event-dates', data: { event: e.id, starts: new Date(Date.now() - 40 * 86_400_000).toISOString(), source: 'rule', slot: 'x', generatedBy: 'old' } as never, req })))
 
     await payload.update({ collection: 'events', id: e.id, data: { rule: { ...monthly, from: day(0), weekday: 'TU' } } as never })
     ds = await datesOf(e.id)

@@ -2,7 +2,7 @@
 
 Events for Payload: events and their dates, with repeat rules in each event's own timezone, near-me search, appearances and drop-off, a duplicate check, merge and split, and calendar files.
 
-**Status:** early, 0.x. The core passes 75 tests against a real Payload 3.92 and MongoDB with made-up events. The admin screens (live rule preview, the duplicate check, Arrange dates, organizer suggestions) were tried in a browser on a local copy of a real site with made-up events, with axe finding nothing in them. It isn't in use on any site yet.
+**Status:** early, 0.x. The core passes 118 tests against a real Payload 3.92 and MongoDB with made-up events. The admin screens (live rule preview, the duplicate check, Arrange dates, organizer suggestions) were tried in a browser on a local copy of a real site with made-up events, with axe finding nothing in them. It isn't in use on any site yet.
 
 ## What it does
 
@@ -72,7 +72,17 @@ events({
 |---|---|
 | `true` | Any event |
 | A query, such as `{ tenant: { in: [...] } }` | Only events inside it. The endpoints load every event a request names through the query, and answer 404 if one is outside it, so a curator of one site can't arrange, merge or mark events of another, and a merge that mixes sites is refused whole |
-| Anything else | No. That includes `false`, `1`, `'yes'`, an empty `{}` (it would match every event), an array, and an error thrown or rejected. An error is a 403 (401 if nobody is signed in), never a 500 |
+| Anything else | No. The forms that knowingly mean any site still count: `not_equals: ''` or `null`, `not_in: [null]` and `exists`. That includes `false`, `1`, `'yes'`, an empty `{}`, an empty `or` or `and`, or an empty condition on a field (each would match every event), a condition with an operator Payload doesn't have, `null`, `undefined` or an empty string as the value of any condition (`like: ''` or `contains: ''` would match every event, and `equals: null` every event with no site), a list or object where one value belongs (`equals: []`, say), an `in` that isn't a list of plain values, an array, and an error thrown or rejected. An error is a 403 (401 if nobody is signed in), never a 500 |
+
+A query also covers what is saved. A new or edited event, a duplicate or a restore must come out inside it, and a new date, or a date moved to another event, must join an event inside it. Anything else is a 404 and nothing is written. Server code that skips access and passes no user can save anything. If it passes a user, that user is checked, and a restore is always checked as the request's user.
+
+- **Checked twice.** Once before the save, and again on the saved result, after your own field and collection hooks have run, inside the save's transaction. A refusal there undoes the save. A bulk edit with one refused event is refused whole.
+- **Transactions are needed for a query.** The second check can only undo a save inside a transaction, which MongoDB has on a replica set. So when the rule answers with a query and the save has no transaction (a single MongoDB server, or a call with `disableTransaction: true`), the save is refused with a 403 before anything is written. A transaction id counts only if the database holds a live session for it, so a made-up or finished one is none. The check runs again just before the write, after your own hooks, so a hook whose failed nested write ends the transaction gets the same 403. If a transaction ends even later than that, the after-save refusal can't undo the save, and says so: a 500 saying the save may have been kept, with an error in the log. A rule answering `true`, and server code that skips access with no user, save as before.
+- **What Events can read.** Where a save changes a field the query names, Events works the query out itself. It reads `equals`, `not_equals`, `in`, `not_in`, `exists`, `and` and `or` on top-level fields. Any other condition on a field the save changes counts as a no: other operators, nested paths such as `tenant.slug`, and polymorphic relationship values such as `place.value`. Keep site queries to the simple shapes. Conditions on fields the save leaves alone go to the database, so any query works there, and a rename under a `place.value` rule goes through.
+- **Lists.** A field with many values is inside `equals` or `in` only when every value is. A curator of site A can't tag an event with A and B.
+- **A missing site is outside.** A curator creating an event with no site gets a 404, since no site is inside their query. Set the site in the request, or in a `beforeValidate` hook if your site fills it in.
+- **A list or an object** sent for a field that holds one plain value is refused with a 404, instead of reaching the database.
+- **`true` isn't checked against what is saved.** A rule that answers `true` (for an id, say) lets the save through as it is. If such a rule should depend on the new values, it has to read `data` itself; Payload passes it, and Events passes the event as it would be saved.
 
 With no `access.write`, only users of your admin collection (`admin.user` in your Payload config, usually `users`) can write. Accounts from any other auth collection, such as site members, are refused.
 
@@ -84,9 +94,11 @@ Two saves of the same event at the same moment: MongoDB keeps one and aborts the
 
 ## The plugin's own writes
 
-When Events makes, moves or removes dates itself, merges or splits events, or writes the second half of a "not a duplicate" mark, it does so on a copy of the request with `eventsInternal: true` in its `context`. Those writes don't ask `protectDate`, don't mark a date as edited, skip the drop-off check, and may set the fields only Events sets.
+When Events makes, moves or removes dates itself, merges or splits events, or writes the second half of a "not a duplicate" mark, it does so on a copy of the request that it marks as its own. Those writes don't ask `protectDate`, don't mark a date as edited, skip the drop-off check, and may set the fields only Events sets. They don't skip the scope checks: a write made for a signed-in person, such as a split, a merge, or the dates a curator's rule change makes, is checked as that person, before and after the save. Only server code with no user, such as `topUpRecurring`, is trusted.
 
-Only server code can set that flag. Payload doesn't fill `req.context` from REST or GraphQL input, so it's reachable from a Local API call that passes `context: { eventsInternal: true }`, or from a hook or plugin on your site that sets it. Treat it like `overrideAccess`, and never copy request input into `context`. `eventsSkipSync` works the same way and skips redoing a recurring event's dates on that save.
+The mark lives in the plugin's own memory, not in `req.context`, so nothing your code or a request sends can set it. Since 2026-12-08 a `context: { eventsInternal: true }` passed to the Local API does nothing. Your hooks never see the marked request: they get a copy, and a save your hook makes with it is checked like any other. `protectDate` gets the caller's request.
+
+Since 2026-12-08 `eventsSkipSync` in `context` does nothing either. The plugin marks the saves that shouldn't redo dates the same way, in its own memory. Never copy request input into `context` all the same.
 
 ## Commands
 

@@ -2,6 +2,58 @@
 
 Newest first.
 
+## 2026-12-08: third security review (K1138)
+
+Suite: 113 tests before, 118 after (`npm test`).
+
+- **Promises.** A rule's answer that names only a blank or odd value grants nothing and never gives a 500. A query-scoped save is written only inside a live transaction, checked again after the site's own hooks. A refusal never says "wasn't saved" about a save it couldn't undo.
+- **Gaps found.** `like: ''`, `contains: ''` and `greater_than: ''` counted as queries. `equals: []` and `equals: {}` reached the database and gave a 500. A made-up transaction id passed. A site hook's failed nested write could end the transaction after the check, and the after-save refusal still said "wasn't saved" with the save kept.
+- **Added (5), in `test/site-scope.test.ts`.** A curator with no sites under `like: ''`, `contains: ''` and `greater_than: ''` can't edit a site B event, single, bulk or REST; a site `beforeChange` hook whose failed nested write ends the transaction, with a field hook moving the site, gets a 403 with nothing written; a transaction lost after the last check gets a 500 saying the save may have been kept; a made-up id, a made-up id behind a promise, and a finished id each count as none, for an event edit and a date create; `equals: []`, `equals: {}` and `not_equals: ['a']` are a clean 403 by the Local API and REST. The query-shape test gained the blank and odd cases, and the "any site" forms that still count.
+- **Failed first.** With `src/` put back to `fb42f1c`, all 5 new tests and the query-shape test failed.
+- **Probe.** The third-review probe, rerun: blank shapes refused, made-up and finished transaction ids refused with nothing stored, the transaction-killing hook refused with nothing stored. Its nested restore from a hook is now refused too: it calls the test's own Payload instance inside a REST request served by another instance, which holds no session for that transaction, so it would have written outside it.
+- **Skipped.** PostgreSQL and SQLite (the session lookup is written for any adapter with a `sessions` map, but only MongoDB is run here), GraphQL writes of dates, the admin screens, and a real site.
+
+## 2026-12-08: second security review (K1138)
+
+Suite: 104 tests before, 113 after (`npm test`).
+
+- **Promises.** The plugin's own writes for a person get the same scope checks as that person. A query-scoped save is never written without a transaction to undo it. A nested delete from a site hook asks `protectDate`. Blank values in a rule's answer grant nothing. A save that leaves a polymorphic field alone isn't refused for it. Nothing in `context` skips redoing dates.
+- **Gaps found.** Split, merge and rule-change writes skipped both scope checks because they carried the plugin's mark. Without a transaction the after-save refusal left the save in place. Deletes passed a hook's marked request straight through. `in: [undefined]`, `in: ['']` and `equals: ''` counted. Relationship values compared by their raw shape. `eventsSkipSync` was a context key.
+- **Added (9).** In `test/site-scope.test.ts`: a split with a hook moving the new event to site B, undone whole; a merge with the hook moving the kept event, undone; a curator's rule change with a hook putting the new dates on a site B event, undone with the old dates kept; a nightly top-up still making dates; `disableTransaction` refusing a curator's event edit, event create, date create and date edit with nothing written, while a platform admin and server code save; a nested delete of a protected date from a hook on the plugin's mirror write refused by `protectDate`; a rename and an edit under a `place.value` rule allowed and a move of the value refused; a skip-sync context flag not stopping a rule change from redoing dates. In the new `test/no-transactions.test.ts`, on a single MongoDB server: a curator's create, edit and date create refused before writing, a platform admin's edit and server code's date saved. The query-shape test gained `null`, `undefined`, empty-string and non-list cases.
+- **Failed first.** With `src/` put back to `d0d74fa`, 9 of the new or changed tests failed. The top-up test passed (it guards the trusted path).
+- **Probes.** Both second-review probes (`r2`, `r2-notx`) rerun: split and merge refused with nothing stored on site B, the nested protected delete refused, blank-value shapes refused, and every scoped write on the single server refused with nothing stored.
+- **Skipped.** GraphQL writes of dates, PostgreSQL and SQLite, the admin screens, a real site, and two date creates at once on a one-time event (tracked on its own).
+
+## 2026-12-08: after the security review (K1138)
+
+Suite: 93 tests before, 104 after (`npm test`).
+
+- **Promises.** A site hook running after the plugin's check can't put an event or a date outside the caller's scope. Nothing a caller passes marks a write as the plugin's, and a nested save from a hook is checked as the user. A query that limits nothing is a no. A list is inside only when every value is. A value of the wrong shape is refused before the database.
+- **Gaps found.** The check ran before the field hooks. The plugin's mark was a `context` key that a caller could pass and a nested call inherited. `{ or: [] }`, `{ and: [] }` and `{ site: {} }` counted as queries. A list matched if any value did. A list sent for a text field reached MongoDB and gave a 500.
+- **Added (11), in `test/site-scope.test.ts`.**
+  - After-save (4): a field hook that moves an event to site B, for a Local API edit, REST edit, REST draft and REST and Local API creates, with no version left on site B; a bulk edit through the Local API and REST undone whole; a field hook that moves a date to a site B event, on create (Local API and REST) and on an edit; the same hooks for a curator of both sites and for server code with no user.
+  - The plugin's mark (3): `context: { eventsInternal: true }` from a curator doesn't skip the scope on events or dates, the locked fields or the source; a site date hook that makes a nested save with its request during the plugin's own date writes is checked as the curator; a curator's recurring event by REST makes rule dates on site A, a rule change redoes them, and a split works.
+  - Queries (2): a curator with no sites under `{ or: [] }` can't add, move or delete dates on site B events or rename one (Local API and REST); empty and degenerate shapes aren't queries, and real ones still are.
+  - Values (2): a list or object for the text site is a 404 by the Local API and REST; a list field is inside only when every value is, on create and edit.
+  - Changed: the query reader's unit test now expects lists to match only when every value does.
+- **Moved off the context flag.** `test/child-req.test.ts` reads the mark through `isPluginWrite` and `isPluginReq`, and `test/events.test.ts` writes its plugin-made dates through `asPlugin`.
+- **Failed first.** With `src/` put back to `b188e14`, 10 of the new or changed tests failed. The 2 that passed check that allowed callers and the plugin's own writes still work.
+- **Also run.** Whitehat's `lintDirectory` on `src` (pass) and `runContextLeakCheck` on a recurring create, a rule change, "not a duplicate", merge, split, `syncDates` and `topUpRecurring` (all pass).
+- **Skipped.** A database without transactions (the after-save check can't undo there; documented), GraphQL writes of dates, PostgreSQL and SQLite, the admin screens, and a real site.
+
+## 2026-12-08: what is saved stays inside the write scope (K1138)
+
+Suite: 75 tests before, 93 after (`npm test`; all new ones in `test/site-scope.test.ts`, its own in-memory MongoDB replica set, made-up events and users, driven through the Local API, Payload's REST handler with signed-in tokens, and GraphQL).
+
+- **Promise.** A caller whose write rule answers with a query can't save an event outside it, or add or move a date onto an event outside it, by any path. Server code that skips access with no user is trusted; nothing in `req.context` can claim that.
+- **Gap found.** The query only limited which saved documents a caller could reach. Creates, and the new values of an edit, a duplicate or a restore, weren't checked, and neither was the event a date joins.
+- **Added (18).**
+  - Events (12): a site A curator creating on site B or with no site (Local API, published and draft); moving their own event to site B or to no site (published and draft, no version kept); REST create, draft create, edit, draft, autosave and bulk edit; a Local API bulk edit; GraphQL create and edit, and an own-site GraphQL edit; a duplicate onto site B by REST and the Local API, and an ordinary duplicate; a restore onto site B by the Local API and REST, an own-site restore, and a curator of both sites restoring it; skipped access with a curator passed (create and edit), a context flag, and server code with no user; a no-user caller with access checked held to what the rule allows without a user; own-site creates and edits by the Local API and REST with the caller's `context` left as it was; a curator of both sites and a platform admin moving events between sites; a rule that throws at the check, an operator the plugin can't read on a changed field (refused) and on an unchanged one (asked of the database), and an `or` query.
+  - Dates (4): a site A curator adding a date to a site B event (Local API, REST, skipped access with a user); moving their own date onto a site B event (Local API, REST, Local API and REST bulk); a missing event and one outside the scope answering the same 404 body; own-site dates, moves between own events, a curator of both sites moving across them, a platform admin, and server code with no user.
+  - The query reader (2): each operator on single values, lists and loaded relationships, and every shape it can't read counted as outside.
+- **Failed first.** With `src/collections.ts` put back to `5e901ed`, 13 of the 18 failed. The 5 that passed check normal flows (own site, both sites) and the query reader, which is new code.
+- **Skipped.** GraphQL writes of dates (the same collection hook as REST, which is covered), PostgreSQL and SQLite, the admin screens, and a real site. Endpoints (merge, arrange) aren't retested here: they write as the plugin, after their own scope check, which `test/access-scoped.test.ts` covers.
+
 ## 2026-12-08: duplicates and restores (K1137, third review)
 
 Suite: 72 tests before, 75 after (`npm test`; all three in `test/guards.test.ts`).
