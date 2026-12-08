@@ -6,6 +6,7 @@ import { describeRule, nextOccurrences, ruleFingerprint, ruleProblems } from './
 import { asPlugin, dayOf, eventsOptions, idOf, protection, ruleOf, syncDates } from './sync.js'
 import { childReq, isNoSyncReq, isPluginReq, pluginReq } from './request.js'
 import { wouldBeInside } from './scope.js'
+import { urlField } from './urlField.js'
 import type { EventDateDoc, EventDoc, ResolvedEventsOptions, Venue } from './types.js'
 
 /**
@@ -213,7 +214,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
       {
         type: 'row',
         fields: [
-          { name: 'website', type: 'text', validate: (v: unknown) => !v || /^https?:\/\/\S+\.\S+/.test(String(v)) || 'Start the address with https://' },
+          urlField('website'),
           { name: 'organizer', type: 'text', admin: { components: { Field: '@extantape/payload-plugin-events/client#OrganizerField' } } },
         ],
       },
