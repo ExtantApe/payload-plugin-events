@@ -1,5 +1,6 @@
 import type { Payload, PayloadRequest } from 'payload'
 
+import { childReq } from './request.js'
 import { occurrences, ruleFingerprint, ruleProblems, type RepeatRule } from './rules.js'
 import type { EventDateDoc, EventDoc, ResolvedEventsOptions } from './types.js'
 
@@ -36,16 +37,13 @@ export function ruleOf(stored: Partial<Record<string, unknown>> | null | undefin
   return ruleProblems(rule).length ? null : rule
 }
 
-/** Runs `fn` marked as the plugin's own work (no "edited" marks, no protection prompts), then restores the mark. */
-export async function asPlugin<T>(req: PayloadRequest | undefined, fn: (req: PayloadRequest | undefined) => Promise<T>): Promise<T> {
-  if (!req) return fn(undefined)
-  const before = req.context?.eventsInternal
-  req.context = { ...(req.context ?? {}), eventsInternal: true }
-  try {
-    return await fn(req)
-  } finally {
-    req.context.eventsInternal = before
-  }
+/**
+ * Runs `fn` marked as the plugin's own work (no "edited" marks, no protection prompts), on a request of its own. The
+ * caller's request, and any sibling document running in parallel on it, never sees the mark.
+ */
+export async function asPlugin<T, R extends PayloadRequest | undefined>(req: R, fn: (req: R) => Promise<T>): Promise<T> {
+  if (!req) return fn(req)
+  return fn(childReq(req, { eventsInternal: true }) as R)
 }
 
 async function protectedReason(payload: Payload, date: EventDateDoc, action: 'delete' | 'move', req?: PayloadRequest) {

@@ -4,6 +4,7 @@ import { adminUsersOnly, strictWrite, writeScope } from './access.js'
 import { timezoneField, venueFields, ruleFields } from './fields.js'
 import { describeRule, nextOccurrences, ruleFingerprint, ruleProblems } from './rules.js'
 import { asPlugin, dayOf, eventsOptions, idOf, ruleOf, syncDates } from './sync.js'
+import { childReq } from './request.js'
 import type { EventDateDoc, EventDoc, ResolvedEventsOptions, Venue } from './types.js'
 
 const internal = (req: PayloadRequest) => req.context?.eventsInternal === true
@@ -125,7 +126,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
             const e = (await req.payload.findByID({ collection: o.events as never, id: other, depth: 0, overrideAccess: true, draft: true, disableErrors: true, req })) as EventDoc | null
             const theirs = (e?.notDuplicateOf ?? []).map(idOf)
             if (e && !theirs.includes(String(doc.id)))
-              await req.payload.update({ collection: o.events as never, id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] } as never, overrideAccess: true, req, context: { eventsSkipSync: true } })
+              await req.payload.update({ collection: o.events as never, id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] } as never, overrideAccess: true, req: childReq(req, { eventsSkipSync: true }) })
           }
           if (req.context?.eventsSkipSync) return doc
           const changed = doc.ruleFingerprint !== previousDoc?.ruleFingerprint || doc.recurring !== previousDoc?.recurring || doc._status !== previousDoc?._status
