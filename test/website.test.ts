@@ -159,6 +159,9 @@ describe('the safe web address check', () => {
     ['ideographic full stop in the host', 'https://good.example\u3002evil.example'],
     ['fullwidth full stop in the host', 'https://good.example\uFF0Eevil.example'],
     ['halfwidth ideographic full stop in the host', 'https://good.example\uFF61evil.example'],
+    ...['\uFF1B', '\uFE54', '\u037E', '\uFF07', '\uFF02', '\uFF40', '\uFF5B', '\uFF5D', '\u29F5', '\u2216', '\u2571', '\u29F8'].map(
+      (c): [string, string] => [`U+${c.codePointAt(0)!.toString(16).toUpperCase()} in the host`, `https://good.example${c}evil.example`],
+    ),
     ['division slash in the host', 'https://evil.example\u2215good.example'],
     ['fraction slash in the host', 'https://evil.example\u2044good.example'],
   ])('refuses %s', (_label, value) => {
@@ -172,6 +175,8 @@ describe('the safe web address check', () => {
     ['a percent-encoded backslash', 'https://site.example/a%5Cb'],
     ['percent-encoding and a semicolon outside the host', 'https://site.example/a%20b;c?q=%65#x'],
     ['a port and a hyphenated host', 'https://my-site.example:8443/path'],
+    ['a fullwidth Latin host', 'https://\uFF45\uFF58\uFF41\uFF4D\uFF50\uFF4C\uFF45.org/path'],
+    ['an IPv6 literal with a port', 'http://[::1]:8080/'],
     ['an ordinary query and fragment', 'https://site.example/a?q=1#details'],
   ])('keeps %s as typed', (_label, value) => {
     expect(safeHttpUrl(value)).toBe(value)
