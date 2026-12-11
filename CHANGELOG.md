@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-11)
 
 - **One-time events keep one date during concurrent saves.** With MongoDB transactions, competing creates and moves write the same parent event in their own transactions. A temporary database marker is removed before commit, keeping event timestamps, drafts and versions intact and bypassing event hooks and audit paths. Reusable and recurring events skip the parent write. Without a transaction, the sequential check still applies.
 
