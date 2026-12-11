@@ -406,6 +406,87 @@ describe('saves at the same moment answer 409 or succeed, never 500 (2026-12-08)
     expect(statuses.some((s) => s < 300)).toBe(true)
   }
 
+  const oneDateMessage = 'A one-time event has one date. Tick “Reusable” on the event to add more.'
+  const dateCount = async (event: EventDoc) =>
+    (await payload.count({ collection: 'event-dates', where: { event: { equals: event.id } } })).totalDocs
+  const createDate = (event: EventDoc, dayOfMonth: number) =>
+    rest(platform, 'POST', '/event-dates', { event: event.id, starts: `2031-01-${10 + dayOfMonth}T17:00:00Z` })
+  const oneWinner = (answers: Awaited<ReturnType<typeof rest>>[]) => {
+    const statuses = answers.map((r) => r.status)
+    expect(statuses.filter((s) => s === 200 || s === 201), `Statuses: ${statuses.join(', ')}`).toHaveLength(1)
+    for (const { status, body } of answers) {
+      expect([200, 201, 400, 409]).toContain(status)
+      if (status === 400) expect(body?.errors?.[0]?.message).toBe(oneDateMessage)
+      if (status === 409) expect(body?.errors?.[0]?.message).toBe('Someone else saved this at the same moment. Reload to see where it stands, then try again.')
+    }
+  }
+
+  // Before the fix, requests that counted concurrently could all return 201 and leave extra dates.
+  // Repeat on fresh events so a run where the requests happen to serialize still exercises the race.
+  it.each([2, 4])('keeps one date from %i simultaneous creates on a one-time event', async (attempts) => {
+    for (let round = 0; round < 3; round++) {
+      const e = await mk(`One-time race ${attempts} round ${round}`, 'a')
+      const before = await get(e.id)
+      const versions = () => payload.findVersions({ collection: 'events', where: { parent: { equals: e.id } }, limit: 1 })
+      const { totalDocs } = await versions()
+      oneWinner(await Promise.all(Array.from({ length: attempts }, (_, i) => createDate(e, i))))
+      expect(await dateCount(e)).toBe(1)
+      // The event's own join list gains the one date; every other field (updatedAt included) stays as it was.
+      const { dates: _before, ...beforeRest } = before as unknown as Record<string, unknown>
+      const { dates: _after, ...afterRest } = (await get(e.id)) as unknown as Record<string, unknown>
+      expect(afterRest).toEqual(beforeRest)
+      expect((await versions()).totalDocs).toBe(totalDocs)
+    }
+  })
+
+  it('keeps one date when a move and a create target the same one-time event', async () => {
+    const from = await mk('Date move source', 'a')
+    for (let round = 0; round < 3; round++) {
+      const e = await mk(`Date move target ${round}`, 'a')
+      const d = await mkDate(from)
+      const [move, create] = await Promise.all([
+        rest(platform, 'PATCH', `/event-dates/${d.id}`, { event: e.id }),
+        createDate(e, round),
+      ])
+      oneWinner([move, create])
+      expect(await dateCount(e)).toBe(1)
+      expect(await dateCount(from)).toBe(move.status === 200 ? 0 : 1)
+      if (move.status !== 200) await payload.delete({ collection: 'event-dates', id: d.id })
+    }
+  })
+
+  it.each([
+    ['reusable', { reusable: true }],
+    ['recurring', { recurring: true, rule: weekly }],
+  ] as const)('accepts four simultaneous creates on a %s event', async (kind, data) => {
+    const e = await mk(`Simultaneous dates for a ${kind} event`, 'a', data)
+    const before = await dateCount(e)
+    const statuses = (await Promise.all([0, 1, 2, 3].map((i) => createDate(e, i)))).map((r) => r.status)
+    expect(statuses).toEqual([201, 201, 201, 201])
+    expect(await dateCount(e)).toBe(before + 4)
+  })
+
+  it('refuses a second sequential create on a one-time event with the existing message', async () => {
+    const e = await mk('Sequential dates', 'a')
+    expect((await createDate(e, 0)).status).toBe(201)
+    const second = await createDate(e, 1)
+    expect(second.status).toBe(400)
+    expect(second.body?.errors?.[0]?.message).toBe(oneDateMessage)
+    expect(await dateCount(e)).toBe(1)
+  })
+
+  // One bulk save runs every date's hooks at once in one transaction, so the database can't see the claims conflict.
+  it('keeps one date when a bulk move sends two dates to the same one-time event', async () => {
+    const from = await mk('Bulk move source', 'a', { reusable: true })
+    const target = await mk('Bulk move target', 'a')
+    const d1 = await mkDate(from, { starts: '2031-02-01T17:00:00Z' })
+    const d2 = await mkDate(from, { starts: '2031-02-02T17:00:00Z' })
+    const moved = await payload.update({ collection: 'event-dates', where: { id: { in: [d1.id, d2.id] } }, data: { event: target.id }, overrideAccess: true })
+    expect(moved.docs.length).toBe(1)
+    expect(moved.errors.length).toBe(1)
+    expect(await dateCount(target)).toBe(1)
+  })
+
   it('four rule changes to one recurring event at once leave one consistent set of dates', async () => {
     const e = await mk('Same moment rule', 'a', { recurring: true, rule: weekly })
     const statuses = (await Promise.all(['10:00', '11:00', '12:00', '13:00'].map((time) => rest(platform, 'PATCH', `/events/${e.id}`, { rule: { ...weekly, time } })))).map((r) => r.status)

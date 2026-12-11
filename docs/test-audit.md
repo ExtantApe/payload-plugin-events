@@ -2,6 +2,15 @@
 
 Newest first.
 
+## 2026-12-11: simultaneous dates on a one-time event
+
+Suite: 124 tests before, 131 after.
+
+- **Promise.** With MongoDB transactions, one create or move onto an empty one-time event succeeds. Competing requests get the existing one-date refusal or a 409.
+- **Gap found.** Concurrent requests could each count zero dates and commit separate date writes.
+- **Added (7) in `test/guards.test.ts`.** Two and four simultaneous creates, a move racing a create, a bulk move of two dates to one one-time event (found in review: one bulk save runs every date's hooks at once, so the database can't see the claims conflict; a per-request guard covers it), simultaneous creates on reusable and recurring events, and the existing sequential refusal. The create races also check the parent document and version count.
+- **Baseline run.** With `src/collections.ts` put back, the two and four create races and the move race fail (extra dates on the event); the reusable, recurring and sequential tests pass either way, as they should.
+
 ## 2026-12-08: the website field (K892)
 
 Suite: 118 tests before, 124 after (`npm test`).

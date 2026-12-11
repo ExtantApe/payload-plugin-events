@@ -2,11 +2,12 @@
 
 Events for Payload: events and their dates, with repeat rules in each event's own timezone, near-me search, appearances and drop-off, a duplicate check, merge and split, and calendar files.
 
-**Status:** early, 0.x. The core passes 124 tests against a real Payload 3.92 and MongoDB with made-up events. The admin screens (live rule preview, the duplicate check, Arrange dates, organizer suggestions) were tried in a browser on a local copy of a real site with made-up events, with axe finding nothing in them. It isn't in use on any site yet.
+**Status:** early, 0.x. The core has 131 tests for Payload 3.92 and MongoDB with made-up events. The admin screens (live rule preview, the duplicate check, Arrange dates, organizer suggestions) were tried in a browser on a local copy of a real site with made-up events, with axe finding nothing in them. It isn't in use on any site yet.
 
 ## What it does
 
 - **Events and dates.** An event is what people know by name. Its dates are what they search. An event is one-time (one date), reusable (dates added as announced) or recurring (dates made from a rule).
+  - Only one simultaneous create or move onto an empty one-time event can succeed, across separate requests (MongoDB with transactions) and inside one bulk save (any database). The other requests get a 409 write conflict or the usual one-date refusal. Over the Local API, a lost race throws the database's own write-conflict error, which is safe to retry. An event save and a date save to that event at the same moment can also conflict, so one of them gets a 409. On PostgreSQL and SQLite, and without a transaction (a single MongoDB server or `disableTransaction: true`), the sequential check still applies, but separate simultaneous requests can both pass it.
 - **Repeat rules.** You build them from plain choices: every n days, weeks, months or years; which weekdays; a day of the month or the nth weekday; a start time in 15-minute steps; ending never, on a date, or after a number of times. They're worked out in the event's timezone, so a 7 pm meeting stays at 7 pm across daylight saving.
   - Recurring events get dates for the next 12 months. Run `topUpRecurring` nightly to keep that topped up.
   - Changing the rule redoes only future dates that nobody edited. Past, hand-made, edited and protected dates are never touched.
