@@ -1,3 +1,4 @@
+import type { MongooseAdapter } from '@payloadcms/db-mongodb'
 import { APIError, type Access, type CollectionConfig, type Field, type PayloadRequest, type Where } from 'payload'
 
 import { adminUsersOnly, insideScope, isWriteConflict, strictWrite, writeScope } from './access.js'
@@ -86,20 +87,41 @@ const skipSyncOps = new WeakSet<PayloadRequest>()
  */
 const trusted = (req: PayloadRequest) => accessSkipped.has(req) && !req.user
 
-/** Whether the save runs in a transaction, which the after-save check needs to undo a refusal. */
 /**
- * Whether the save runs in a live database transaction: the request's transaction id names a session the database
- * adapter holds, and (where the adapter can say) that session is still in a transaction. A made-up id, one already
+ * The live session for a save: the request's transaction id names a session the database adapter holds,
+ * and (where the adapter can say) that session is still in a transaction. A made-up id, one already
  * committed or ended, or an adapter with no sessions to look in is no.
  */
-const inTransaction = async (req: PayloadRequest) => {
+const liveSession = async (req: PayloadRequest) => {
   const raw = req.transactionID
   const id = raw instanceof Promise ? await raw : raw
-  if (id === undefined || id === null || id === '' || typeof id === 'boolean') return false
+  if (id === undefined || id === null || id === '' || typeof id === 'boolean') return
   const sessions = (req.payload?.db as { sessions?: Record<string, unknown> } | undefined)?.sessions
   const session = sessions?.[String(id)] as { inTransaction?: () => boolean } | undefined
-  if (!session) return false
-  return typeof session.inTransaction === 'function' ? session.inTransaction() === true : true
+  if (session && (typeof session.inTransaction !== 'function' || session.inTransaction() === true)) return session
+}
+const inTransaction = async (req: PayloadRequest) => Boolean(await liveSession(req))
+
+/**
+ * One-time events a date in this request is joining right now. A bulk save runs every date's hooks at once in one
+ * transaction, so two claims in it can't conflict with each other: the second date asking for the same event is refused
+ * here, before its count. Released when the date is written, or when its check fails.
+ */
+const joiningNow = new WeakMap<PayloadRequest, Set<string>>()
+
+async function claimOneTimeDate(req: PayloadRequest, collection: string, eventId: string) {
+  if (req.payload.db.name !== 'mongoose') return
+  const model = (req.payload.db as Partial<MongooseAdapter>).collections?.[collection]
+  if (!model) return
+  const session = (await liveSession(req)) as MongooseAdapter['sessions'][string] | undefined
+  if (!session) return
+
+  // Competing date saves must both write the parent in their own transactions. Remove the temporary field
+  // in this same transaction so it never reaches reads or versions. Model writes skip Payload's event hooks.
+  const filter = { _id: eventId }
+  const options = { session, strict: false, timestamps: false } as const
+  await model.updateOne(filter, { $set: { _payloadPluginEventsDateClaim: true } }, options)
+  await model.updateOne(filter, { $unset: { _payloadPluginEventsDateClaim: 1 } }, options)
 }
 const NO_TRANSACTION = 'This save needs a database transaction for the site’s write rule, and has none, so it wasn’t saved.'
 const noTransaction = (): never => {
@@ -444,10 +466,19 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
           // Copied fields (the site, say) always come from the event, never from the request: a date can't claim
           // another site, on create, on an edit or by moving to another event.
           for (const f of o.copyToDates) if ((event as Record<string, unknown>)[f] !== undefined) data[f] = (event as Record<string, unknown>)[f]
-          if (operation === 'create' || idOf(originalDoc?.event) !== eventId) {
-            if (!event!.reusable && !event!.recurring) {
+          if (joining && !event!.reusable && !event!.recurring) {
+            const oneDate = 'A one-time event has one date. Tick “Reusable” on the event to add more.'
+            const busy = joiningNow.get(req) ?? new Set<string>()
+            joiningNow.set(req, busy)
+            if (busy.has(String(eventId))) bad(oneDate)
+            busy.add(String(eventId))
+            try {
               const others = await req.payload.count({ collection: o.dates as never, where: { and: [{ event: { equals: eventId } }, ...(originalDoc?.id ? [{ id: { not_equals: originalDoc.id } }] : [])] }, overrideAccess: true, req })
-              if (others.totalDocs > 0) bad('A one-time event has one date. Tick “Reusable” on the event to add more.')
+              if (others.totalDocs > 0) bad(oneDate)
+              await claimOneTimeDate(req, o.events, eventId)
+            } catch (error) {
+              busy.delete(String(eventId))
+              throw error
             }
           }
           if (operation === 'create') {
@@ -487,6 +518,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
         // change. Inside the save's transaction, so a refusal undoes it.
         async ({ doc, previousDoc, operation, req }) => {
           const eventId = idOf(doc.event)
+          joiningNow.get(req)?.delete(String(eventId))
           if (!trusted(req) && (operation === 'create' || idOf(previousDoc?.event) !== eventId)) {
             const scope = doc.event == null ? null : await writeScope(rule, { req, id: eventId } as never)
             if (!scope || (scope !== true && !(await insideScope(req, o.events, scope, [eventId])))) await refuseSaved(req, 'Event not found.')
