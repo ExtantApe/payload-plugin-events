@@ -12,8 +12,8 @@ import { safeHttpUrl } from '../src/url.js'
 const { graphql } = createRequire(import.meta.url)('graphql') as typeof import('graphql')
 
 /**
- * An event's `website` holds an http or https web address only (2026-12-08, K892). Every write route refuses
- * anything else, drafts included, and a value stored before the check reads back as null everywhere. A made-up
+ * An event's website holds an http or https web address only. Every write route refuses anything else,
+ * drafts included. Reads that run the field's afterRead hook return null for old invalid values. A made-up
  * install with one editor, on its own in-memory database, stopped at the end, so nothing is left behind.
  */
 type Who = { id: string; collection: 'users'; email: string }
@@ -107,6 +107,79 @@ describe('the safe web address check', () => {
     expect(safeHttpUrl('  https://site.example  ')).toBe('https://site.example')
     for (const v of UNSAFE) expect(safeHttpUrl(v), JSON.stringify(v)).toBeNull()
     for (const v of [null, undefined, 42, {}, '', '/relative', 'site.example']) expect(safeHttpUrl(v)).toBeNull()
+  })
+
+  // Before the fix, this table fails where the check returns the address instead of null.
+  it.each([
+    ['backslash in the path', 'https://site.example/a\\b'],
+    ['backslash in the query', 'https://site.example/?q=a\\b'],
+    ['backslash in the fragment', 'https://site.example/#a\\b'],
+    ['backslash in the authority', 'https://site.example\\@other.example'],
+    ['backslash right after the scheme', 'https://\\site.example'],
+    ['U+202A', 'https://site.example/a\u202Ab'],
+    ['U+202B', 'https://site.example/a\u202Bb'],
+    ['U+202C', 'https://site.example/a\u202Cb'],
+    ['U+202D', 'https://site.example/a\u202Db'],
+    ['U+202E', 'https://site.example/a\u202Eb'],
+    ['U+2066', 'https://site.example/a\u2066b'],
+    ['U+2067', 'https://site.example/a\u2067b'],
+    ['U+2068', 'https://site.example/a\u2068b'],
+    ['U+2069', 'https://site.example/a\u2069b'],
+    ['U+200B', 'https://site.example/a\u200Bb'],
+    ['U+200C', 'https://site.example/a\u200Cb'],
+    ['U+200D', 'https://site.example/a\u200Db'],
+    ['U+2060', 'https://site.example/a\u2060b'],
+    ['U+00AD soft hyphen', 'https://site.example/a\u00ADb'],
+    ['U+034F combining grapheme joiner', 'https://site.example/a\u034Fb'],
+    ['U+061C Arabic letter mark', 'https://site.example/a\u061Cb'],
+    ['U+180E Mongolian vowel separator', 'https://site.example/a\u180Eb'],
+    ['U+E0061 tag character', 'https://site.example/a\u{E0061}b'],
+    ['U+E0000 reserved tag code point', 'https://site.example/a\u{E0000}b'],
+    ['U+FEFF BOM in the path', 'https://site.example/a\uFEFFb'],
+    ['U+FEFF BOM before the scheme', '\uFEFFhttps://site.example'],
+    // Host-only rules (security review, 2026-12-11): a browser and another parser read these as different hosts.
+    ['U+FE0F in the host', 'https://evil\uFE0F.example'],
+    ['U+3164 Hangul filler in the host', 'https://evil\u3164.example'],
+    ['U+E0100 variation selector in the host', 'https://evil\u{E0100}.example'],
+    ['U+180B in the host', 'https://evil\u180B.example'],
+    ['U+115F in the host', 'https://evil\u115F.example'],
+    ['U+FFA0 in the host', 'https://evil\uFFA0.example'],
+    ['U+17B4 in the host', 'https://evil\u17B4.example'],
+    ['U+2800 braille blank in the host', 'https://evil\u2800.example'],
+    ['U+0338 in the host', 'https://evil\u0338.example'],
+    ['percent-encoded dot in the host', 'https://good.example%2Eevil.example'],
+    ['percent-encoded ideographic dot in the host', 'https://good.example%E3%80%82evil.example'],
+    ['percent-encoded zero-width space in the host', 'https://evil%E2%80%8B.example'],
+    ['percent-encoded soft hyphen in the host', 'https://evil%C2%ADexample.org'],
+    ['percent-encoded letter in the host', 'https://%65vil.example'],
+    ['semicolon in the host', 'https://good.example;.evil.example'],
+    ['quote in the host', 'https://good.example\'.evil.example'],
+    ['brace in the host', 'https://good.example{.evil.example'],
+    ['backtick in the host', 'https://good.example`.evil.example'],
+    ['ideographic full stop in the host', 'https://good.example\u3002evil.example'],
+    ['fullwidth full stop in the host', 'https://good.example\uFF0Eevil.example'],
+    ['halfwidth ideographic full stop in the host', 'https://good.example\uFF61evil.example'],
+    ...['\uFF1B', '\uFE54', '\u037E', '\uFF07', '\uFF02', '\uFF40', '\uFF5B', '\uFF5D', '\u29F5', '\u2216', '\u2571', '\u29F8'].map(
+      (c): [string, string] => [`U+${c.codePointAt(0)!.toString(16).toUpperCase()} in the host`, `https://good.example${c}evil.example`],
+    ),
+    ['division slash in the host', 'https://evil.example\u2215good.example'],
+    ['fraction slash in the host', 'https://evil.example\u2044good.example'],
+  ])('refuses %s', (_label, value) => {
+    expect(safeHttpUrl(value)).toBeNull()
+  })
+
+  it.each([
+    ['an internationalized host', 'https://café.example'],
+    ['an accented letter in the path', 'https://site.example/café'],
+    ['an emoji in the query', 'https://site.example/?q=🦎'],
+    ['a percent-encoded backslash', 'https://site.example/a%5Cb'],
+    ['percent-encoding and a semicolon outside the host', 'https://site.example/a%20b;c?q=%65#x'],
+    ['a port and a hyphenated host', 'https://my-site.example:8443/path'],
+    ['a fullwidth Latin host', 'https://\uFF45\uFF58\uFF41\uFF4D\uFF50\uFF4C\uFF45.org/path'],
+    ['an IPv6 literal with a port', 'http://[::1]:8080/'],
+    ['an ordinary query and fragment', 'https://site.example/a?q=1#details'],
+  ])('keeps %s as typed', (_label, value) => {
+    expect(safeHttpUrl(value)).toBe(value)
   })
 })
 
