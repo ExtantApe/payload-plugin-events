@@ -12,8 +12,8 @@ import { safeHttpUrl } from '../src/url.js'
 const { graphql } = createRequire(import.meta.url)('graphql') as typeof import('graphql')
 
 /**
- * An event's `website` holds an http or https web address only (2026-12-08, K892). Every write route refuses
- * anything else, drafts included, and a value stored before the check reads back as null everywhere. A made-up
+ * An event's website holds an http or https web address only. Every write route refuses anything else,
+ * drafts included. Reads that run the field's afterRead hook return null for old invalid values. A made-up
  * install with one editor, on its own in-memory database, stopped at the end, so nothing is left behind.
  */
 type Who = { id: string; collection: 'users'; email: string }
@@ -107,6 +107,48 @@ describe('the safe web address check', () => {
     expect(safeHttpUrl('  https://site.example  ')).toBe('https://site.example')
     for (const v of UNSAFE) expect(safeHttpUrl(v), JSON.stringify(v)).toBeNull()
     for (const v of [null, undefined, 42, {}, '', '/relative', 'site.example']) expect(safeHttpUrl(v)).toBeNull()
+  })
+
+  // Before the fix, this table fails where the check returns the address instead of null.
+  it.each([
+    ['backslash in the path', 'https://site.example/a\\b'],
+    ['backslash in the query', 'https://site.example/?q=a\\b'],
+    ['backslash in the fragment', 'https://site.example/#a\\b'],
+    ['backslash in the authority', 'https://site.example\\@other.example'],
+    ['backslash right after the scheme', 'https://\\site.example'],
+    ['U+202A', 'https://site.example/a\u202Ab'],
+    ['U+202B', 'https://site.example/a\u202Bb'],
+    ['U+202C', 'https://site.example/a\u202Cb'],
+    ['U+202D', 'https://site.example/a\u202Db'],
+    ['U+202E', 'https://site.example/a\u202Eb'],
+    ['U+2066', 'https://site.example/a\u2066b'],
+    ['U+2067', 'https://site.example/a\u2067b'],
+    ['U+2068', 'https://site.example/a\u2068b'],
+    ['U+2069', 'https://site.example/a\u2069b'],
+    ['U+200B', 'https://site.example/a\u200Bb'],
+    ['U+200C', 'https://site.example/a\u200Cb'],
+    ['U+200D', 'https://site.example/a\u200Db'],
+    ['U+2060', 'https://site.example/a\u2060b'],
+    ['U+00AD soft hyphen', 'https://site.example/a\u00ADb'],
+    ['U+034F combining grapheme joiner', 'https://site.example/a\u034Fb'],
+    ['U+061C Arabic letter mark', 'https://site.example/a\u061Cb'],
+    ['U+180E Mongolian vowel separator', 'https://site.example/a\u180Eb'],
+    ['U+E0061 tag character', 'https://site.example/a\u{E0061}b'],
+    ['U+E0000 reserved tag code point', 'https://site.example/a\u{E0000}b'],
+    ['U+FEFF BOM in the path', 'https://site.example/a\uFEFFb'],
+    ['U+FEFF BOM before the scheme', '\uFEFFhttps://site.example'],
+  ])('refuses %s', (_label, value) => {
+    expect(safeHttpUrl(value)).toBeNull()
+  })
+
+  it.each([
+    ['an internationalized host', 'https://café.example'],
+    ['an accented letter in the path', 'https://site.example/café'],
+    ['an emoji in the query', 'https://site.example/?q=🦎'],
+    ['a percent-encoded backslash', 'https://site.example/a%5Cb'],
+    ['an ordinary query and fragment', 'https://site.example/a?q=1#details'],
+  ])('keeps %s as typed', (_label, value) => {
+    expect(safeHttpUrl(value)).toBe(value)
   })
 })
 

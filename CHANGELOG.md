@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The website check refuses backslashes and invisible Unicode characters.** It rejects Unicode format characters, the combining grapheme joiner and the Unicode tag block. Old values containing any of these characters or a backslash read back as null on reads that run the field's `afterRead` hook and are cleared on the next save.
+
 ## 0.3.0 (2026-12-11)
 
 - **One-time events keep one date during concurrent saves.** With MongoDB transactions, competing creates and moves write the same parent event in their own transactions. A temporary database marker is removed before commit, keeping event timestamps, drafts and versions intact and bypassing event hooks and audit paths. Reusable and recurring events skip the parent write. Without a transaction, the sequential check still applies.

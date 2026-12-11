@@ -3,16 +3,21 @@
 // C0 and C1 control characters and DEL. Browsers drop some of these silently, so a link holding one isn't what it looks like.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 
+// Format characters, the combining grapheme joiner, and the full Unicode tag block.
+const INVISIBLE = /[\p{Cf}\u034f\u{e0000}-\u{e007f}]/u
+
 /**
  * The link if it is a plain web address: `http://` or `https://` (any case), a host, and no user name or
  * password. Surrounding whitespace is trimmed. Anything else, including other schemes and `//host`, is null.
  */
 export function safeHttpUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null
+  // Check before trimming, which would remove a BOM at either end.
+  if (value.includes('\\') || INVISIBLE.test(value)) return null
   const s = value.trim()
-  if (!s || CONTROL.test(s) || !/^https?:\/\/[^/\\]/i.test(s)) return null
+  if (!s || CONTROL.test(s) || !/^https?:\/\/[^/]/i.test(s)) return null
   // Anything before an `@` in the host part is sign-in details, even when empty.
-  const authority = s.slice(s.indexOf('//') + 2).split(/[/?#\\]/)[0] ?? ''
+  const authority = s.slice(s.indexOf('//') + 2).split(/[/?#]/)[0] ?? ''
   if (authority.includes('@')) return null
   let url: URL
   try {
