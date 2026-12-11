@@ -4,12 +4,12 @@ Newest first.
 
 ## 2026-12-11: backslashes and invisible characters in website addresses
 
-Suite count goes from 131 to 162 with the new cases.
+Suite count goes from 131 to 187 with the new cases.
 
 - **Promise.** The web address check refuses literal backslashes, Unicode format characters, the combining grapheme joiner and the full Unicode tag block. Internationalized text, emoji and percent-encoded backslashes still pass.
 - **Gap found.** The check let backslashes through after the scheme separator when the host started normally. It also let invisible characters through, including a BOM that trimming removed.
 - **Added (31) in `test/website.test.ts`.** The refusal table covers backslashes in five positions, each listed bidi and zero-width character, a soft hyphen, the combining grapheme joiner, tag code points and a BOM in the path and before the scheme. The acceptance table checks an internationalized host, an accented path, emoji in the query, a percent-encoded backslash and an ordinary address with a query and fragment.
-- **Baseline run.** Running the table values against `src/url.ts` directly in Node found 25 failures before the fix. The backslash right after the scheme was already refused and all five acceptance cases passed. All 31 pass with the fix. Vitest and the TypeScript compiler were unavailable offline.
+- **Baseline run.** Running the table values against `src/url.ts` directly in Node found 25 failures before the fix. The backslash right after the scheme was already refused and all five acceptance cases passed. All 31 pass with the fix. Vitest and tsc were run afterwards: 187 tests passed. A security review on 2026-12-11 found host-only gaps; 24 more refuse cases and 2 keep cases cover them (see the host rule in `src/url.ts`).
 
 ## 2026-12-11: simultaneous dates on a one-time event
 

@@ -137,6 +137,30 @@ describe('the safe web address check', () => {
     ['U+E0000 reserved tag code point', 'https://site.example/a\u{E0000}b'],
     ['U+FEFF BOM in the path', 'https://site.example/a\uFEFFb'],
     ['U+FEFF BOM before the scheme', '\uFEFFhttps://site.example'],
+    // Host-only rules (security review, 2026-12-11): a browser and another parser read these as different hosts.
+    ['U+FE0F in the host', 'https://evil\uFE0F.example'],
+    ['U+3164 Hangul filler in the host', 'https://evil\u3164.example'],
+    ['U+E0100 variation selector in the host', 'https://evil\u{E0100}.example'],
+    ['U+180B in the host', 'https://evil\u180B.example'],
+    ['U+115F in the host', 'https://evil\u115F.example'],
+    ['U+FFA0 in the host', 'https://evil\uFFA0.example'],
+    ['U+17B4 in the host', 'https://evil\u17B4.example'],
+    ['U+2800 braille blank in the host', 'https://evil\u2800.example'],
+    ['U+0338 in the host', 'https://evil\u0338.example'],
+    ['percent-encoded dot in the host', 'https://good.example%2Eevil.example'],
+    ['percent-encoded ideographic dot in the host', 'https://good.example%E3%80%82evil.example'],
+    ['percent-encoded zero-width space in the host', 'https://evil%E2%80%8B.example'],
+    ['percent-encoded soft hyphen in the host', 'https://evil%C2%ADexample.org'],
+    ['percent-encoded letter in the host', 'https://%65vil.example'],
+    ['semicolon in the host', 'https://good.example;.evil.example'],
+    ['quote in the host', 'https://good.example\'.evil.example'],
+    ['brace in the host', 'https://good.example{.evil.example'],
+    ['backtick in the host', 'https://good.example`.evil.example'],
+    ['ideographic full stop in the host', 'https://good.example\u3002evil.example'],
+    ['fullwidth full stop in the host', 'https://good.example\uFF0Eevil.example'],
+    ['halfwidth ideographic full stop in the host', 'https://good.example\uFF61evil.example'],
+    ['division slash in the host', 'https://evil.example\u2215good.example'],
+    ['fraction slash in the host', 'https://evil.example\u2044good.example'],
   ])('refuses %s', (_label, value) => {
     expect(safeHttpUrl(value)).toBeNull()
   })
@@ -146,6 +170,8 @@ describe('the safe web address check', () => {
     ['an accented letter in the path', 'https://site.example/café'],
     ['an emoji in the query', 'https://site.example/?q=🦎'],
     ['a percent-encoded backslash', 'https://site.example/a%5Cb'],
+    ['percent-encoding and a semicolon outside the host', 'https://site.example/a%20b;c?q=%65#x'],
+    ['a port and a hyphenated host', 'https://my-site.example:8443/path'],
     ['an ordinary query and fragment', 'https://site.example/a?q=1#details'],
   ])('keeps %s as typed', (_label, value) => {
     expect(safeHttpUrl(value)).toBe(value)
