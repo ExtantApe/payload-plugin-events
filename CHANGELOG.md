@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **`appearances.startTicked: false` makes new dates start unticked.** Before, new dates of reusable and recurring events always started ticked unless each event said otherwise. The option sets that default for the whole site (default `true`, so nothing changes without it). An event's own "New dates start ticked" box still wins, and events saved before that box existed follow the option. Security release: no. Host action: none. Tested: three new tests that fail without the change. Not tested: in the admin screen.
+- **`appearances.startTicked: false` makes new dates start unticked.** Before, new dates of reusable and recurring events always started ticked unless each event said otherwise. The option sets the starting value of each new event's "New dates start ticked" box (default `true`, so nothing changes without it). An event's own box still wins. Events saved earlier keep the box they have, which was ticked, so they need unticking by hand; only events with no saved choice follow the option. A value that isn't `true` or `false` stops start-up. The date hook now reads only a true or false box and otherwise follows the option, so a stray stored value no longer makes date creation fail. Security release: no. Host action: none. Tested: four new tests, three of which fail without the change (the one-time-event test is a regression check). Not tested: in the admin screen.
 
 ## 0.3.1 (2026-12-11)
 

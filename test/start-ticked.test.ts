@@ -45,8 +45,18 @@ describe('appearances.startTicked', () => {
     const on = await mkEvent({ name: 'Expo', reusable: true, appearsByDefault: true })
     expect((await mkDate(on, 10)).appearance).toBe(true)
     const old = await mkEvent({ name: 'Older event', reusable: true })
+    // The date hook reads the latest version, so the saved choice is removed from the version row too.
+    const versions = (payload.db as unknown as { versions: Record<string, { updateMany: (f: unknown, u: unknown) => Promise<unknown> }> }).versions.events
+    await versions!.updateMany({ parent: old.id }, { $set: { 'version.appearsByDefault': null } })
     await payload.db.updateOne({ collection: 'events', where: { id: { equals: old.id } }, data: { appearsByDefault: null } } as never)
     expect((await mkDate(old, 10)).appearance).toBe(false)
+  })
+
+  it('refuses at start-up a startTicked that is not true or false', () => {
+    const config = { collections: [] } as never
+    expect(() => events({ media: false, appearances: { startTicked: 'false' as never } })(config)).toThrow('events: appearances.startTicked must be true or false')
+    expect(() => events({ media: false, appearances: { startTicked: false } })(config)).not.toThrow()
+    expect(() => events({ media: false, appearances: {} })(config)).not.toThrow()
   })
 
   it('leaves a one-time event’s date unticked, as before', async () => {

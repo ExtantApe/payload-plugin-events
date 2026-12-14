@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 2026-12-13: appearances.startTicked (K1295)
+
+- **Covered, added** (`test/start-ticked.test.ts`): new events start with the box unticked and their dates follow; one event can switch it on; an event with no saved choice (cleared in its version row too, since the date hook reads the latest version) follows the option; a one-time event's date stays unticked; a non-boolean option stops start-up.
+- **Checked by hand in review, not kept as tests:** with the option unset, behavior matches the old code for true, false, null and missing; no access, scope, draft or drop-off rule changed.
+- **Skipped:** raw non-boolean stored values (only reachable by writing straight to the database; the hook now ignores them).
+
 ## 2026-12-11: backslashes and invisible characters in website addresses
 
 Suite count goes from 131 to 201 with the new cases.

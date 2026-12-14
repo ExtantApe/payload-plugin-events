@@ -485,7 +485,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
           if (operation === 'create') {
             if (!data.timezone) data.timezone = event!.rule?.timezone ?? o.defaultTimezone
             if (!hasVenue(data.venue) && hasVenue(event!.defaultVenue)) data.venue = event!.defaultVenue
-            if (o.appearances && data.appearance == null && (event!.reusable || event!.recurring) && appearancesOn(req, data)) data.appearance = event!.appearsByDefault ?? startTicked
+            if (o.appearances && data.appearance == null && (event!.reusable || event!.recurring) && appearancesOn(req, data)) data.appearance = typeof event!.appearsByDefault === 'boolean' ? event!.appearsByDefault : startTicked
           }
           if (merged.ends && new Date(merged.ends) < new Date(merged.starts)) bad('The end is before the start.')
           if (o.appearances) {
