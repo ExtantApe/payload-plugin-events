@@ -226,3 +226,4 @@ Not covered by a test: the organizer suggestions, which are a browser list fed f
 ## 2026-12-13 (K1299)
 
 Covered: `appearances.enabled` answers other than an exact true (text, number, object, null, nothing) and a throw turn the fields off; an update cannot tick the appearance or drop-off while it says no. 4 new tests in `test/enabled-strict.test.ts`, all failing before the change. Not covered: the admin screens (no UI change).
+Review round: an update that left the box alone wiped a stored tick while enabled said no (Payload passes the merged document to the hook), so it now compares with the stored value; a test covers an unrelated edit on a ticked date, with a throwing enabled. An enabled that is not a function now stops start-up (1 more test). Not covered: dropOffDates still lists stored appearances where enabled says no (on main, own task).

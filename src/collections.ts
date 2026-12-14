@@ -500,8 +500,9 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
           if (o.appearances) {
             const appearance = data.appearance ?? originalDoc?.appearance
             if (!appearancesOn(req, data)) {
-              // On create the box starts off; on an update an attempt to tick it is undone, and what was stored stays.
-              if (operation === 'create' || data.appearance) data.appearance = false
+              // On create the box starts off. On an update, ticking it is undone, but what was stored stays: Payload
+              // hands this hook the whole merged document, so `data.appearance` is the stored value when the edit left it out.
+              if (operation === 'create' || (data.appearance && originalDoc?.appearance !== true)) data.appearance = false
               data.dropOff = false
             } else if ((data.dropOff ?? originalDoc?.dropOff) && !appearance) {
               // Newly ticking drop-off without anyone there is refused; turning the appearance off just ends drop-off.

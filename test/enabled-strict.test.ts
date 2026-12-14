@@ -59,8 +59,11 @@ describe('appearances.enabled', () => {
     answer = true
     const td = await mkDate(t, 10)
     expect(td.appearance).toBe(true)
+    answer = false
+    const off = await mkDate(t, 15)
+    expect(off.appearance).toBe(false)
     answer = 'throw'
-    const after = (await payload.update({ collection: 'event-dates', id: td.id, data: { appearance: true } as never })) as unknown as { appearance?: boolean }
+    const after = (await payload.update({ collection: 'event-dates', id: off.id, data: { appearance: true } as never })) as unknown as { appearance?: boolean }
     expect(after.appearance).toBe(false)
     expect((await mkDate(t, 20, { appearance: true })).appearance).toBe(false)
   })
@@ -71,7 +74,20 @@ describe('appearances.enabled', () => {
     const d = await mkDate(e, 10)
     expect(d.appearance).toBe(true)
     answer = 'broken'
-    const updated = (await payload.update({ collection: 'event-dates', id: d.id, data: { appearance: true } as never })) as unknown as { appearance?: boolean }
-    expect(updated.appearance).toBe(false)
+    // An edit that leaves the box alone keeps what was stored, even while enabled says no or throws.
+    const edited = (await payload.update({ collection: 'event-dates', id: d.id, data: { notes: 'bring snacks' } as never })) as unknown as { appearance?: boolean }
+    expect(edited.appearance).toBe(true)
+    answer = 'throw'
+    const again = (await payload.update({ collection: 'event-dates', id: d.id, data: { notes: 'bring more' } as never })) as unknown as { appearance?: boolean }
+    expect(again.appearance).toBe(true)
+  })
+
+  it('refuses at start-up an enabled that is not a function', () => {
+    const config = { collections: [] } as never
+    for (const bad of [false, null, 0, '', 'yes', true]) {
+      expect(() => events({ media: false, appearances: { enabled: bad as never } })(config)).toThrow('events: appearances.enabled must be a function')
+    }
+    expect(() => events({ media: false, appearances: { enabled: () => true } })(config)).not.toThrow()
+    expect(() => events({ media: false, appearances: {} })(config)).not.toThrow()
   })
 })
