@@ -82,6 +82,20 @@ describe('appearances.enabled', () => {
     expect(again.appearance).toBe(true)
   })
 
+  it('keeps a stored drop-off through an unrelated edit while off, and still refuses a new tick', async () => {
+    const e = await mkEvent({ name: 'Drop day', reusable: true })
+    answer = true
+    const d = await mkDate(e, 11, { appearance: true, dropOff: true })
+    expect(d.dropOff).toBe(true)
+    const other = await mkDate(e, 12, { appearance: true })
+    answer = 'throw'
+    const edited = (await payload.update({ collection: 'event-dates', id: d.id, data: { notes: 'x' } as never })) as unknown as { appearance?: boolean; dropOff?: boolean }
+    expect(edited.appearance).toBe(true)
+    expect(edited.dropOff).toBe(true)
+    const tried = (await payload.update({ collection: 'event-dates', id: other.id, data: { dropOff: true } as never })) as unknown as { dropOff?: boolean }
+    expect(tried.dropOff).toBeFalsy()
+  })
+
   it('refuses at start-up an enabled that is not a function', () => {
     const config = { collections: [] } as never
     for (const bad of [false, null, 0, '', 'yes', true]) {

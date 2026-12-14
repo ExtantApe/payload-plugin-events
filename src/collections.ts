@@ -503,7 +503,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
               // On create the box starts off. On an update, ticking it is undone, but what was stored stays: Payload
               // hands this hook the whole merged document, so `data.appearance` is the stored value when the edit left it out.
               if (operation === 'create' || (data.appearance && originalDoc?.appearance !== true)) data.appearance = false
-              data.dropOff = false
+              if (operation === 'create' || (data.dropOff && originalDoc?.dropOff !== true)) data.dropOff = false
             } else if ((data.dropOff ?? originalDoc?.dropOff) && !appearance) {
               // Newly ticking drop-off without anyone there is refused; turning the appearance off just ends drop-off.
               const newlyTicked = data.dropOff === true && originalDoc?.dropOff !== true
