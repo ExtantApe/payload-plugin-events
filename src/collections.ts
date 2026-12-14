@@ -190,6 +190,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
   const write = strictWrite(rule)
   const appearancesOn = (req: PayloadRequest, data?: unknown) => Boolean(o.appearances && (o.appearances.enabled?.({ req, data }) ?? true))
   const appearanceLabel = (o.appearances && o.appearances.label) || 'We’ll be there'
+  const startTicked = !o.appearances || o.appearances.startTicked !== false
 
   // Drafts only for people who may change them (where they may); everyone else, signed in or not, reads published.
   const readable =
@@ -263,7 +264,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
             {
               name: 'appearsByDefault',
               type: 'checkbox',
-              defaultValue: true,
+              defaultValue: startTicked,
               label: `New dates start with “${appearanceLabel}” ticked`,
               admin: { condition: (d: Record<string, unknown>) => Boolean(d?.reusable || d?.recurring) },
             },
@@ -484,7 +485,7 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
           if (operation === 'create') {
             if (!data.timezone) data.timezone = event!.rule?.timezone ?? o.defaultTimezone
             if (!hasVenue(data.venue) && hasVenue(event!.defaultVenue)) data.venue = event!.defaultVenue
-            if (o.appearances && data.appearance == null && (event!.reusable || event!.recurring) && appearancesOn(req, data)) data.appearance = event!.appearsByDefault !== false
+            if (o.appearances && data.appearance == null && (event!.reusable || event!.recurring) && appearancesOn(req, data)) data.appearance = typeof event!.appearsByDefault === 'boolean' ? event!.appearsByDefault : startTicked
           }
           if (merged.ends && new Date(merged.ends) < new Date(merged.starts)) bad('The end is before the start.')
           if (o.appearances) {

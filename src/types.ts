@@ -28,8 +28,10 @@ export type EventsOptions = {
   /**
    * Appearances: each date can say "we'll be there", and only those dates can take drop-offs. Off by default.
    * `enabled` decides per request (e.g. a per-site setting); it hides the fields where it's off.
+   * `startTicked: false` makes new dates of reusable and recurring events start unticked. Default: true. Each event can still
+   * override it with its own "New dates start ticked" box; events saved before that box existed follow this option.
    */
-  appearances?: false | { label?: string; enabled?: (args: { req: PayloadRequest; data?: unknown }) => boolean }
+  appearances?: false | { label?: string; startTicked?: boolean; enabled?: (args: { req: PayloadRequest; data?: unknown }) => boolean }
   /** Finds a map point for a venue (the site's own gazetteer, say). Without it, dates have no location. */
   geocode?: (args: { venue: Venue; req: PayloadRequest }) => Promise<{ lng: number; lat: number } | null>
   /**
