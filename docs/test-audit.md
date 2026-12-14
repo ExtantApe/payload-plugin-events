@@ -222,3 +222,7 @@ Not covered by a test: the organizer suggestions, which are a browser list fed f
   - axe: 0 on all three panels.
   - Fixed on the way: rrule loading under a bundler (Node and Next resolve it differently), and singular wording in the merge summary.
 - Not tested: drag and drop by mouse (the "Move to" list was used), a real screen reader.
+
+## 2026-12-13 (K1299)
+
+Covered: `appearances.enabled` answers other than an exact true (text, number, object, null, nothing) and a throw turn the fields off; an update cannot tick the appearance or drop-off while it says no. 4 new tests in `test/enabled-strict.test.ts`, all failing before the change. Not covered: the admin screens (no UI change).
