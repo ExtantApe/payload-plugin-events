@@ -27,7 +27,9 @@ export type EventsOptions = {
   types?: EventType[]
   /**
    * Appearances: each date can say "we'll be there", and only those dates can take drop-offs. Off by default.
-   * `enabled` decides per request (e.g. a per-site setting); it hides the fields where it's off.
+   * `enabled` decides per request (e.g. a per-site setting). It must be a function that returns exactly `true` to turn
+   * appearances on; any other answer, a promise or a throw counts as off. Where it's off, a save can't tick "we'll be
+   * there" or drop-off (stored values stay, and still read back). To turn appearances off everywhere, set `appearances: false`.
    * `startTicked: false` makes new dates of reusable and recurring events start unticked. Default: true. Each event can still
    * override it with its own "New dates start ticked" box; events saved before that box existed follow this option.
    */

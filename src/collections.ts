@@ -188,7 +188,16 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
   // Only an exact `true` or a real query from the rule counts; anything else, an error included, is a no (2026-11-11).
   const rule = o.access?.write ?? adminUsersOnly
   const write = strictWrite(rule)
-  const appearancesOn = (req: PayloadRequest, data?: unknown) => Boolean(o.appearances && (o.appearances.enabled?.({ req, data }) ?? true))
+  // Only an exact true from the site's `enabled` turns the fields on. Any other answer, or a throw, is off.
+  const appearancesOn = (req: PayloadRequest, data?: unknown) => {
+    if (!o.appearances) return false
+    if (!o.appearances.enabled) return true
+    try {
+      return o.appearances.enabled({ req, data }) === true
+    } catch {
+      return false
+    }
+  }
   const appearanceLabel = (o.appearances && o.appearances.label) || 'We’ll be there'
   const startTicked = !o.appearances || o.appearances.startTicked !== false
 
@@ -491,8 +500,10 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
           if (o.appearances) {
             const appearance = data.appearance ?? originalDoc?.appearance
             if (!appearancesOn(req, data)) {
-              if (operation === 'create') data.appearance = false
-              data.dropOff = false
+              // On create the box starts off. On an update, ticking it is undone, but what was stored stays: Payload
+              // hands this hook the whole merged document, so `data.appearance` is the stored value when the edit left it out.
+              if (operation === 'create' || (data.appearance && originalDoc?.appearance !== true)) data.appearance = false
+              if (operation === 'create' || (data.dropOff && originalDoc?.dropOff !== true)) data.dropOff = false
             } else if ((data.dropOff ?? originalDoc?.dropOff) && !appearance) {
               // Newly ticking drop-off without anyone there is refused; turning the appearance off just ends drop-off.
               const newlyTicked = data.dropOff === true && originalDoc?.dropOff !== true
