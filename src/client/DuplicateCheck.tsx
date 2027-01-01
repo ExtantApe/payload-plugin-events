@@ -8,7 +8,7 @@ const REASON: Record<string, string> = { name: 'a similar name', organizer: 'the
 
 /**
  * While a new event is being written: events it largely overlaps, with what to do about each. Nothing is merged
- * without a person's yes; "It's a different event" is remembered on both events once this one is saved.
+ * without a person's yes; "Different event" is remembered on both events once this one is saved.
  */
 export function DuplicateCheck() {
   const { config } = useConfig()
@@ -63,17 +63,18 @@ export function DuplicateCheck() {
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
               {m.kind === 'one-time' ? (
                 <button type="button" className="btn btn--style-secondary btn--size-small" disabled={busy === m.id} onClick={() => void makeReusable(m)}>
-                  Make it reusable, then add a date there
+                  Make reusable
                 </button>
               ) : (
                 <a className="btn btn--style-secondary btn--size-small" href={`${admin}/collections/events/${m.id}`}>
-                  Add a date to it instead
+                  Add date there
                 </a>
               )}
               <button type="button" className="btn btn--style-secondary btn--size-small" onClick={() => setDismissed([...(dismissed ?? []), m.id])}>
-                It’s a different event
+                Different event
               </button>
             </div>
+            {m.kind === 'one-time' ? <p style={{ margin: '6px 0 0' }}>Then add a date there.</p> : null}
           </li>
         ))}
       </ul>
