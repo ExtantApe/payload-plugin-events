@@ -198,9 +198,14 @@ export async function mergeEvents(req: PayloadRequest, input: { into: string; fr
       // Reusable first, so a one-time event can take the dates.
       await updateEventFields(pluginReq(r, { skipSync: true }), { id: into.id, data: { reusable: true }, overrideAccess: false, user: req.user })
       for (const d of moving) await req.payload.update({ collection: o.dates as never, id: d.id, data: { event: into.id, source: 'manual', edited: false, slot: null, generatedBy: null } as never, overrideAccess: false, user: req.user, req: r })
-      const former = new Set([...(into.formerSlugs ?? []), ...sources.flatMap((s) => [s.slug, ...(s.formerSlugs ?? [])])].filter(Boolean))
+      const former = sources.flatMap((s) => [s.slug, ...(s.formerSlugs ?? [])])
       for (const s of sources) await req.payload.delete({ collection: o.events as never, id: s.id, overrideAccess: false, user: req.user, req: r })
-      await updateEventFields(pluginReq(r, { skipSync: true }), { id: into.id, data: { formerSlugs: [...former] }, overrideAccess: false, user: req.user })
+      await updateEventFields(pluginReq(r, { skipSync: true }), {
+        id: into.id,
+        data: (cur) => ({ formerSlugs: [...new Set([...(cur.formerSlugs ?? []), ...former].filter(Boolean))] }),
+        overrideAccess: false,
+        user: req.user,
+      })
     }),
   )
   await o.onEvent?.({ type: 'merged', req, into: String(into.id), from, summary })

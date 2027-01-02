@@ -62,14 +62,20 @@ export async function hasDraftOverLive(req: PayloadRequest, collection: string, 
  * Saves fields only the plugin sets on an event (the not-a-duplicate marks, old addresses, reusable, recurring)
  * without changing whether it's published or what it says. A save without `draft` starts from the newest version,
  * so on an event with an unpublished draft it would put that draft live. There, the fields are saved on the draft
- * (with the usual access and hooks) and written onto the live event as they are, so both have them.
+ * (with the usual access and hooks) and written onto the live event as they are, so both have them. `data` can be
+ * worked out from each copy (a list to add to, say), so neither copy takes the other's list.
  */
-export async function updateEventFields(req: PayloadRequest, args: { id: string | number; data: Record<string, unknown>; overrideAccess: boolean; user?: PayloadRequest['user'] }) {
+export async function updateEventFields(
+  req: PayloadRequest,
+  args: { id: string | number; data: Record<string, unknown> | ((current: EventDoc) => Record<string, unknown>); overrideAccess: boolean; user?: PayloadRequest['user'] },
+) {
   const o = eventsOptions(req.payload)
-  const common = { collection: o.events as never, id: args.id, data: args.data as never, depth: 0, overrideAccess: args.overrideAccess, ...(args.user !== undefined ? { user: args.user } : {}), req }
-  if (!(await hasDraftOverLive(req, o.events, args.id))) return req.payload.update(common)
-  await req.payload.update({ ...common, draft: true })
-  await req.payload.db.updateOne({ collection: o.events, id: args.id, data: args.data, req, returning: false })
+  const dataFrom = async (draft: boolean) =>
+    typeof args.data === 'function' ? args.data((await req.payload.findByID({ collection: o.events as never, id: args.id, depth: 0, overrideAccess: true, draft, req })) as unknown as EventDoc) : args.data
+  const common = { collection: o.events as never, id: args.id, depth: 0, overrideAccess: args.overrideAccess, ...(args.user !== undefined ? { user: args.user } : {}), req }
+  if (!(await hasDraftOverLive(req, o.events, args.id))) return req.payload.update({ ...common, data: (await dataFrom(true)) as never })
+  await req.payload.update({ ...common, data: (await dataFrom(true)) as never, draft: true })
+  await req.payload.db.updateOne({ collection: o.events, id: args.id, data: await dataFrom(false), req, returning: false })
 }
 
 /** Said when `protectDate` answers something other than a reason or `null`. */

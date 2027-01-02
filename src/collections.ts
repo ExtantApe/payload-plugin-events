@@ -37,6 +37,21 @@ const slugify = (s: string) =>
  */
 const EVENT_LOCKED = ['ruleSummary', 'ruleFingerprint', 'formerSlugs']
 const DATE_LOCKED = ['source', 'edited', 'slot', 'generatedBy']
+/** The live event before a save, per request and event id, for saves whose newest version was a draft. */
+const liveBefore = new WeakMap<PayloadRequest, Map<string, Record<string, unknown>>>()
+function recordLiveBefore(req: PayloadRequest, id: unknown, doc: Record<string, unknown> | null) {
+  if (!doc) return
+  const map = liveBefore.get(req) ?? new Map<string, Record<string, unknown>>()
+  map.set(String(id), doc)
+  liveBefore.set(req, map)
+}
+function takeLiveBefore(req: PayloadRequest, id: unknown) {
+  const map = liveBefore.get(req)
+  const doc = map?.get(String(id))
+  map?.delete(String(id))
+  return doc
+}
+
 function keepLocked(req: PayloadRequest, fields: string[], data: Record<string, unknown>, originalDoc?: Record<string, unknown>) {
   if (internal(req)) return
   for (const f of fields) {
@@ -335,6 +350,9 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
             if (scope && scope !== true && !(await inTransaction(req))) noTransaction()
             if (!scope || (scope !== true && !(await wouldBeInside(req, o.events, scope, result, saved)))) notFound(OUTSIDE)
           }
+          // With a draft as the newest version, the live event can differ from originalDoc; afterChange needs it.
+          if (operation === 'update' && originalDoc?._status === 'draft' && originalDoc.id !== undefined)
+            recordLiveBefore(req, originalDoc.id, await req.payload.db.findOne({ collection: o.events, where: { id: { equals: originalDoc.id } }, req }))
           return data
         },
       ],
@@ -355,16 +373,22 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
               // One at a time per event, so two events of a bulk update naming the same one both end up on its list.
               await oneAtATime(other, async () => {
                 const e = (await req.payload.findByID({ collection: o.events as never, id: other, depth: 0, overrideAccess: true, draft: true, disableErrors: true, req })) as EventDoc | null
-                const theirs = (e?.notDuplicateOf ?? []).map(idOf)
                 // Checked in beforeChange against the caller's own scope; this write is the plugin's.
-                if (e && !theirs.includes(String(doc.id)))
-                  await updateEventFields(pluginReq(req, { skipSync: true }), { id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] }, overrideAccess: true })
+                if (e)
+                  await updateEventFields(pluginReq(req, { skipSync: true }), {
+                    id: other,
+                    data: (cur) => ({ notDuplicateOf: [...new Set([...(cur.notDuplicateOf ?? []).map(idOf), String(doc.id)])] }),
+                    overrideAccess: true,
+                  })
               })
           if (skipSyncOps.has(req)) return doc
-          const changed = doc.ruleFingerprint !== previousDoc?.ruleFingerprint || doc.recurring !== previousDoc?.recurring || doc._status !== previousDoc?._status
+          // Dates follow the live event, so compare with the live event as it was before this save. When the newest
+          // version was a draft, previousDoc is that draft, not what was live.
+          const was = takeLiveBefore(req, doc.id) ?? previousDoc
+          const changed = doc.ruleFingerprint !== was?.ruleFingerprint || doc.recurring !== was?.recurring || doc._status !== was?._status
           // A draft saved over a published event changes nothing live, so the dates keep following the published
           // event until the draft is published. An unpublish writes the event itself, so it still clears them.
-          if (changed && (doc.recurring || previousDoc?.recurring) && !(doc._status === 'draft' && (await hasDraftOverLive(req, o.events, doc.id))))
+          if (changed && (doc.recurring || was?.recurring) && !(doc._status === 'draft' && (await hasDraftOverLive(req, o.events, doc.id))))
             await syncDates(req.payload, doc as EventDoc, { req })
           return doc
         },

@@ -66,6 +66,15 @@ describe('a draft saved over a published recurring event', () => {
     expect(after.some((id) => before.includes(id))).toBe(false)
   })
 
+  it('clears the future dates when a draft that ends the rule is published', async () => {
+    const e = await publish({ name: 'Friday frog chorus', recurring: true, rule: { ...weekly, weekdays: ['FR'], from: day(0) } })
+    expect((await dateIds(e.id)).length).toBeGreaterThan(0)
+    await saveDraft(e.id, { recurring: false })
+    expect((await dateIds(e.id)).length).toBeGreaterThan(0)
+    await payload.update({ collection: 'events', id: e.id, data: { _status: 'published' } as never, draft: false })
+    expect(await dateIds(e.id)).toEqual([])
+  })
+
   it('still clears the future dates on unpublish', async () => {
     const e = await publish({ name: 'Thursday lizard count', recurring: true, rule: { ...weekly, weekdays: ['TH'], from: day(0) } })
     expect((await dateIds(e.id)).length).toBeGreaterThan(0)
@@ -89,6 +98,20 @@ describe('the plugin’s own writes on an event with an unpublished draft', () =
     const pending = await latest(b.id)
     expect(pending).toMatchObject({ name: 'Gecko show new name', _status: 'draft' })
     expect((pending.notDuplicateOf ?? []).map(String)).toEqual([String(a.id)])
+  })
+
+  it('adds the mark to each copy’s own list, so the live event never takes the draft’s list', async () => {
+    const a = await publish({ name: 'Skink social' })
+    const b = await publish({ name: 'Skink fair' })
+    const c = await publish({ name: 'Skink swap' })
+    await saveDraft(b.id, { notDuplicateOf: [c.id] })
+    const req = await asStaff()
+    req.data = { of: b.id } as never
+    req.routeParams = { id: String(a.id) }
+    await endpoint('/:id/not-duplicate').handler(req)
+    expect(((await live(b.id)).notDuplicateOf ?? []).map(String)).toEqual([String(a.id)])
+    expect(((await latest(b.id)).notDuplicateOf ?? []).map(String).sort()).toEqual([String(c.id), String(a.id)].sort())
+    expect((await live(b.id))._status).toBe('published')
   })
 
   it('the mirrored mark from saving another event keeps the named event live as published', async () => {

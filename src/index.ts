@@ -87,9 +87,14 @@ function endpoints(o: ResolvedEventsOptions): { events: Endpoint[]; dates: Endpo
             [id, other],
             [other, id],
           ] as const) {
-            const e = (await req.payload.findByID({ collection: o.events as never, id: a, depth: 0, overrideAccess: false, user: req.user, draft: true, req })) as EventDoc
-            const list = [...new Set([...(e.notDuplicateOf ?? []).map((x) => String(x && typeof x === 'object' && 'id' in x ? (x as { id: unknown }).id : x)), b])]
-            await updateEventFields(noSyncReq(req), { id: a, data: { notDuplicateOf: list }, overrideAccess: false, user: req.user })
+            // Read as the caller first, so an event they can't read is a 404.
+            await req.payload.findByID({ collection: o.events as never, id: a, depth: 0, overrideAccess: false, user: req.user, draft: true, req })
+            await updateEventFields(noSyncReq(req), {
+              id: a,
+              data: (cur) => ({ notDuplicateOf: [...new Set([...(cur.notDuplicateOf ?? []).map((x) => String(x && typeof x === 'object' && 'id' in x ? (x as { id: unknown }).id : x)), b])] }),
+              overrideAccess: false,
+              user: req.user,
+            })
           }
           return json({ ok: true })
         },

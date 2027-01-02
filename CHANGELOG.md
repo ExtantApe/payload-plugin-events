@@ -2,11 +2,11 @@
 
 ## 0.3.2 (2027-01-01)
 
-- **A draft no longer changes a published event's dates.** Saving a draft of a published recurring event used to remove its future generated dates until the draft was published, when they came back with new ids. The dates now follow the published event: a draft save leaves them alone, and a rule change in a draft takes effect when it's published. Unpublishing still removes them.
+- **A draft no longer changes a published event's dates.** Saving a draft of a published recurring event used to remove its future generated dates until the draft was published, when they came back with new ids. The dates now follow the published event: a draft save leaves them alone, and a rule change in a draft, turning the rule off included, takes effect when it's published. Unpublishing still removes them.
 
-- **The plugin's own event writes keep a pending draft a draft.** Marking "not a duplicate" (from the endpoint, or the mark Events adds to the other event), merging and splitting save a few fields on an event. On a published event with an unpublished draft, those saves used to put the draft live, or unpublish the event. Now the fields are saved on the draft and on the published event, and nothing else about either changes. Events with no pending draft are saved as before. Host action: none.
+- **The plugin's own event writes keep a pending draft a draft.** Marking "not a duplicate" (from the endpoint, or the mark Events adds to the other event), merging and splitting save a few fields on an event. On a published event with an unpublished draft, those saves used to put the draft live, or unpublish the event. Now the fields are saved on the draft and on the published event, each added to that copy's own list, and nothing else about either changes. Events with no pending draft are saved as before. Host action: none.
 
-  Tested: 218 tests pass (7 new, in `test/draft-safety.test.ts`), run one file at a time, plus typecheck and the leak check. With the old `src/` put back, 5 of the new tests fail; the unpublish test and the no-draft test are regression checks. Not run: the build, PostgreSQL or SQLite, autosave, localized drafts, the admin screens or a real site.
+  Tested: 220 tests pass (9 new, in `test/draft-safety.test.ts`), run one file at a time, plus typecheck and the leak check. With the old `src/` put back, 7 of the new tests fail; the unpublish test and the no-draft test are regression checks. Not run: the build, PostgreSQL or SQLite, autosave, localized drafts, the admin screens or a real site.
 
 - Shorter duplicate-check buttons: "Make reusable" (with "Then add a date there." under it), "Add date there" and "Different event".
 
