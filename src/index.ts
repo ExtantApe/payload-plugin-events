@@ -4,7 +4,7 @@ import { adminUsersOnly, insideScope, writeScope } from './access.js'
 import { eventCollections } from './collections.js'
 import { timezones } from './fields.js'
 import { describeRule, nextOccurrences, ruleProblems } from './rules.js'
-import { dayOf, eventsOptions, ruleOf } from './sync.js'
+import { dayOf, eventsOptions, ruleOf, updateEventFields } from './sync.js'
 import { noSyncReq } from './request.js'
 import { arrangeDates, eventCalendar, findSimilar, mergeEvents } from './tools.js'
 import { DEFAULT_TYPES, type EventDateDoc, type EventDoc, type EventsOptions, type ResolvedEventsOptions } from './types.js'
@@ -89,7 +89,7 @@ function endpoints(o: ResolvedEventsOptions): { events: Endpoint[]; dates: Endpo
           ] as const) {
             const e = (await req.payload.findByID({ collection: o.events as never, id: a, depth: 0, overrideAccess: false, user: req.user, draft: true, req })) as EventDoc
             const list = [...new Set([...(e.notDuplicateOf ?? []).map((x) => String(x && typeof x === 'object' && 'id' in x ? (x as { id: unknown }).id : x)), b])]
-            await req.payload.update({ collection: o.events as never, id: a, data: { notDuplicateOf: list } as never, overrideAccess: false, user: req.user, req: noSyncReq(req) })
+            await updateEventFields(noSyncReq(req), { id: a, data: { notDuplicateOf: list }, overrideAccess: false, user: req.user })
           }
           return json({ ok: true })
         },

@@ -47,6 +47,31 @@ export async function asPlugin<T, R extends PayloadRequest | undefined>(req: R, 
   return fn(pluginReq(req) as R)
 }
 
+/**
+ * True when the event is live (its main document is published) and its newest version is an unpublished draft. A
+ * draft save never writes the main document, so the live event stays as it was until the draft is published.
+ */
+export async function hasDraftOverLive(req: PayloadRequest, collection: string, id: string | number): Promise<boolean> {
+  const live = (await req.payload.db.findOne({ collection, where: { id: { equals: id } }, req })) as { _status?: string } | null
+  if (live?._status !== 'published') return false
+  const { docs } = await req.payload.db.findVersions({ collection, where: { and: [{ parent: { equals: id } }, { latest: { equals: true } }] }, sort: '-updatedAt', limit: 1, pagination: false, req })
+  return (docs[0] as { version?: { _status?: string } } | undefined)?.version?._status === 'draft'
+}
+
+/**
+ * Saves fields only the plugin sets on an event (the not-a-duplicate marks, old addresses, reusable, recurring)
+ * without changing whether it's published or what it says. A save without `draft` starts from the newest version,
+ * so on an event with an unpublished draft it would put that draft live. There, the fields are saved on the draft
+ * (with the usual access and hooks) and written onto the live event as they are, so both have them.
+ */
+export async function updateEventFields(req: PayloadRequest, args: { id: string | number; data: Record<string, unknown>; overrideAccess: boolean; user?: PayloadRequest['user'] }) {
+  const o = eventsOptions(req.payload)
+  const common = { collection: o.events as never, id: args.id, data: args.data as never, depth: 0, overrideAccess: args.overrideAccess, ...(args.user !== undefined ? { user: args.user } : {}), req }
+  if (!(await hasDraftOverLive(req, o.events, args.id))) return req.payload.update(common)
+  await req.payload.update({ ...common, draft: true })
+  await req.payload.db.updateOne({ collection: o.events, id: args.id, data: args.data, req, returning: false })
+}
+
 /** Said when `protectDate` answers something other than a reason or `null`. */
 export const UNCLEAR_PROTECTION = 'the site’s check for this date didn’t give a clear answer.'
 

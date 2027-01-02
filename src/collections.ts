@@ -4,7 +4,7 @@ import { APIError, type Access, type CollectionConfig, type Field, type PayloadR
 import { adminUsersOnly, insideScope, isWriteConflict, strictWrite, writeScope } from './access.js'
 import { timezoneField, venueFields, ruleFields } from './fields.js'
 import { describeRule, nextOccurrences, ruleFingerprint, ruleProblems } from './rules.js'
-import { asPlugin, dayOf, eventsOptions, idOf, protection, ruleOf, syncDates } from './sync.js'
+import { asPlugin, dayOf, eventsOptions, hasDraftOverLive, idOf, protection, ruleOf, syncDates, updateEventFields } from './sync.js'
 import { childReq, isNoSyncReq, isPluginReq, pluginReq } from './request.js'
 import { wouldBeInside } from './scope.js'
 import { urlField } from './urlField.js'
@@ -358,11 +358,14 @@ export function eventCollections(o: ResolvedEventsOptions): CollectionConfig[] {
                 const theirs = (e?.notDuplicateOf ?? []).map(idOf)
                 // Checked in beforeChange against the caller's own scope; this write is the plugin's.
                 if (e && !theirs.includes(String(doc.id)))
-                  await req.payload.update({ collection: o.events as never, id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] } as never, overrideAccess: true, req: pluginReq(req, { skipSync: true }) })
+                  await updateEventFields(pluginReq(req, { skipSync: true }), { id: other, data: { notDuplicateOf: [...theirs, String(doc.id)] }, overrideAccess: true })
               })
           if (skipSyncOps.has(req)) return doc
           const changed = doc.ruleFingerprint !== previousDoc?.ruleFingerprint || doc.recurring !== previousDoc?.recurring || doc._status !== previousDoc?._status
-          if (changed && (doc.recurring || previousDoc?.recurring)) await syncDates(req.payload, doc as EventDoc, { req })
+          // A draft saved over a published event changes nothing live, so the dates keep following the published
+          // event until the draft is published. An unpublish writes the event itself, so it still clears them.
+          if (changed && (doc.recurring || previousDoc?.recurring) && !(doc._status === 'draft' && (await hasDraftOverLive(req, o.events, doc.id))))
+            await syncDates(req.payload, doc as EventDoc, { req })
           return doc
         },
       ],
