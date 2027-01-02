@@ -1,7 +1,7 @@
 import { APIError, commitTransaction, initTransaction, killTransaction, type Payload, type PayloadRequest, type Where } from 'payload'
 
 import { instantToWall, toICalRule } from './rules.js'
-import { asPlugin, eventsOptions, idOf, protection, ruleOf } from './sync.js'
+import { asPlugin, eventsOptions, idOf, protection, ruleOf, updateEventFields } from './sync.js'
 import { pluginReq } from './request.js'
 import type { EventDateDoc, EventDoc, Venue } from './types.js'
 
@@ -164,7 +164,7 @@ export async function arrangeDates(req: PayloadRequest, input: { event: string; 
       // What's left: a single date makes a one-time event again; all-individual also ends the rule.
       const keep: Record<string, unknown> = {}
       if (input.allIndividual) Object.assign(keep, { recurring: false, reusable: remaining > 1 })
-      if (Object.keys(keep).length) await req.payload.update({ collection: o.events as never, id: input.event, data: keep as never, overrideAccess: false, user: req.user, req: pluginReq(r, { skipSync: true }) })
+      if (Object.keys(keep).length) await updateEventFields(pluginReq(r, { skipSync: true }), { id: input.event, data: keep, overrideAccess: false, user: req.user })
     }),
   )
   await o.onEvent?.({ type: 'arranged', req, event: input.event, summary: plan.summary })
@@ -196,11 +196,16 @@ export async function mergeEvents(req: PayloadRequest, input: { into: string; fr
   await withTransaction(req, () =>
     asPlugin(req, async (r) => {
       // Reusable first, so a one-time event can take the dates.
-      await req.payload.update({ collection: o.events as never, id: into.id, data: { reusable: true } as never, overrideAccess: false, user: req.user, req: pluginReq(r, { skipSync: true }) })
+      await updateEventFields(pluginReq(r, { skipSync: true }), { id: into.id, data: { reusable: true }, overrideAccess: false, user: req.user })
       for (const d of moving) await req.payload.update({ collection: o.dates as never, id: d.id, data: { event: into.id, source: 'manual', edited: false, slot: null, generatedBy: null } as never, overrideAccess: false, user: req.user, req: r })
-      const former = new Set([...(into.formerSlugs ?? []), ...sources.flatMap((s) => [s.slug, ...(s.formerSlugs ?? [])])].filter(Boolean))
+      const former = sources.flatMap((s) => [s.slug, ...(s.formerSlugs ?? [])])
       for (const s of sources) await req.payload.delete({ collection: o.events as never, id: s.id, overrideAccess: false, user: req.user, req: r })
-      await req.payload.update({ collection: o.events as never, id: into.id, data: { formerSlugs: [...former] } as never, overrideAccess: false, user: req.user, req: pluginReq(r, { skipSync: true }) })
+      await updateEventFields(pluginReq(r, { skipSync: true }), {
+        id: into.id,
+        data: (cur) => ({ formerSlugs: [...new Set([...(cur.formerSlugs ?? []), ...former].filter(Boolean))] }),
+        overrideAccess: false,
+        user: req.user,
+      })
     }),
   )
   await o.onEvent?.({ type: 'merged', req, into: String(into.id), from, summary })
